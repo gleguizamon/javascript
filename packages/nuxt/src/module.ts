@@ -1,3 +1,4 @@
+import type { AuthenticateRequestOptions } from '@clerk/backend/internal';
 import type { InternalClerkScriptProps, Without } from '@clerk/shared/types';
 import type { PluginOptions } from '@clerk/vue';
 import {
@@ -15,6 +16,7 @@ import {
 export type ModuleOptions = Without<PluginOptions, 'routerPush' | 'routerReplace' | 'publishableKey' | 'initialState'> &
   InternalClerkScriptProps & {
     publishableKey?: string;
+    poppy?: true | Required<Extract<AuthenticateRequestOptions['poppy'], object>>;
     /**
      * Skip the automatic server middleware registration. When enabled, you'll need to
      * register the middleware manually in your application.
@@ -41,10 +43,10 @@ export default defineNuxtModule<ModuleOptions>({
     version: PACKAGE_VERSION,
     configKey: 'clerk',
     compatibility: {
-      nuxt: '>=3.0.0',
+      nuxt: '>=4.0.0',
     },
   },
-  setup(options, nuxt) {
+  setup({ poppy, ...options }, nuxt) {
     // These values must be set (even as undefined) to allow runtime config to work properly.
     // In Nuxt, having these keys defined (even as undefined) allows them to be overridden
     // by environment variables following the pattern NUXT_PUBLIC_CLERK_* (e.g. NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY).
@@ -84,6 +86,7 @@ export default defineNuxtModule<ModuleOptions>({
       },
       // Private keys available only on within server-side
       clerk: {
+        poppy,
         secretKey: undefined,
         machineSecretKey: undefined,
         jwtKey: undefined,
@@ -101,7 +104,11 @@ export default defineNuxtModule<ModuleOptions>({
     // Optimize @clerk/vue to avoid missing injection Symbol key errors
     nuxt.options.vite.optimizeDeps = nuxt.options.vite.optimizeDeps || {};
     nuxt.options.vite.optimizeDeps.include = nuxt.options.vite.optimizeDeps.include || [];
-    nuxt.options.vite.optimizeDeps.include.push('@clerk/vue');
+    nuxt.options.vite.optimizeDeps.include.push(
+      '@clerk/nuxt > @clerk/vue',
+      '@clerk/nuxt > @clerk/vue/internal',
+      '@clerk/nuxt > @clerk/shared/loadClerkJsScript',
+    );
 
     // Add the `@clerk/vue` plugin
     addPlugin(resolver.resolve('./runtime/plugin'));
@@ -134,10 +141,6 @@ export default defineNuxtModule<ModuleOptions>({
     // Add auto-imports for Clerk components, composables and client utils
     addImportsDir(resolver.resolve('./runtime/composables'));
     addImports([
-      {
-        name: 'createRouteMatcher',
-        from: resolver.resolve('./runtime/client'),
-      },
       {
         name: 'updateClerkOptions',
         from: resolver.resolve('./runtime/client'),

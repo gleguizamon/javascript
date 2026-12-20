@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TokenVerificationError } from '../../errors';
 import {
   createJwt,
+  mockEcJwk,
   mockJwks,
   mockJwt,
   mockJwtHeader,
@@ -15,6 +17,7 @@ import {
   someOtherPublicKey,
 } from '../../fixtures';
 import { mockSignedOAuthAccessTokenJwt, mockSignedOAuthAccessTokenJwtApplicationTyp } from '../../fixtures/machine';
+import { base64url } from '../../util/rfc4648';
 import { signJwt } from '../signJwt';
 import { decodeJwt, hasValidSignature, verifyJwt } from '../verifyJwt';
 
@@ -85,6 +88,32 @@ describe('decodeJwt(jwt)', () => {
     const { errors: [error] = [] } = decodeJwt('42');
     expect(error).toMatchObject(invalidTokenError);
   });
+
+  it('returns an error if the token segments are not valid base64url', () => {
+    const { errors: [error] = [] } = decodeJwt('aaa.bbb.ccc');
+    expect(error).toBeInstanceOf(TokenVerificationError);
+    expect(error).toMatchObject({ reason: 'token-invalid' });
+  });
+
+  it('returns an error if the token segments do not decode to JSON', () => {
+    const { errors: [error] = [] } = decodeJwt('YWJj.YWJj.YWJj');
+    expect(error).toBeInstanceOf(TokenVerificationError);
+    expect(error).toMatchObject({ reason: 'token-invalid' });
+  });
+
+  describe.each([
+    [0, 'header'],
+    [1, 'payload'],
+  ])('when segment %i (%s) is not a JSON object', segmentIndex => {
+    it.each([[null], [42], ['str'], [true], [[]]])('returns an error if it decodes to %j', value => {
+      const parts = mockJwt.split('.');
+      parts[segmentIndex] = base64url.stringify(new TextEncoder().encode(JSON.stringify(value)), { pad: false });
+
+      const { errors: [error] = [] } = decodeJwt(parts.join('.'));
+      expect(error).toBeInstanceOf(TokenVerificationError);
+      expect(error).toMatchObject({ reason: 'token-invalid' });
+    });
+  });
 });
 
 describe('verifyJwt(jwt, options)', () => {
@@ -106,13 +135,49 @@ describe('verifyJwt(jwt, options)', () => {
     expect(data).toEqual(mockJwtPayload);
   });
 
-  it('returns the valid JWT payload if valid key & issuer method & azp is given', async () => {
+  it('rejects an RS256 JWT with an EC JWK as an invalid signature', async () => {
+    const token = createJwt({ header: { ...mockJwtHeader, alg: 'RS256' } });
+
+    const { errors } = await verifyJwt(token, { key: mockEcJwk });
+
+    expect(errors?.[0].reason).toBe('token-invalid-signature');
+  });
+
+  it('returns the valid JWT payload if valid key & issuer list & azp is given', async () => {
     const inputVerifyJwtOptions = {
       key: mockJwks.keys[0],
-      issuer: (iss: string) => iss.startsWith('https://clerk'),
+      issuer: ['https://clerk.other-app.com', mockJwtPayload.iss],
       authorizedParties: ['https://accounts.inspired.puma-74.lcl.dev'],
     };
     const { data } = await verifyJwt(mockJwt, inputVerifyJwtOptions);
+    expect(data).toEqual(mockJwtPayload);
+  });
+
+  it('returns an error if the issuer string does not match the iss claim', async () => {
+    const { errors: [error] = [] } = await verifyJwt(mockJwt, {
+      key: mockJwks.keys[0],
+      issuer: 'https://clerk.another-app.com',
+      authorizedParties: ['https://accounts.inspired.puma-74.lcl.dev'],
+    });
+    expect(error?.reason).toBe('token-invalid-issuer');
+    expect(error?.message).toContain('Invalid JWT issuer claim (iss)');
+  });
+
+  it('returns an error if no issuer in the list matches the iss claim', async () => {
+    const { errors: [error] = [] } = await verifyJwt(mockJwt, {
+      key: mockJwks.keys[0],
+      issuer: ['https://clerk.another-app.com', 'https://clerk.other-app.com'],
+      authorizedParties: ['https://accounts.inspired.puma-74.lcl.dev'],
+    });
+    expect(error?.reason).toBe('token-invalid-issuer');
+  });
+
+  it('does not validate the iss claim when no issuer is provided', async () => {
+    const { data, errors } = await verifyJwt(mockJwt, {
+      key: mockJwks.keys[0],
+      authorizedParties: ['https://accounts.inspired.puma-74.lcl.dev'],
+    });
+    expect(errors).toBeUndefined();
     expect(data).toEqual(mockJwtPayload);
   });
 
@@ -279,6 +344,25 @@ describe('verifyJwt(jwt, options)', () => {
 
     expect(error).toBeDefined();
     expect(error?.message).toContain('Invalid JWT audience claim array');
+  });
+
+  it.each([
+    ['a number', 123],
+    ['an object', { aud: 'https://my-resource.example.com' }],
+    ['an array with a non-string entry', ['https://my-resource.example.com', 42]],
+  ])('rejects JWT when aud is %s and audience is configured', async (_name, aud) => {
+    const { data: jwt } = await signJwt({ ...mockM2MJwtPayload, aud }, pemEncodedSignKey, {
+      algorithm: mockJwtHeader.alg,
+      header: mockJwtHeader,
+    });
+
+    const { errors: [error] = [] } = await verifyJwt(jwt || '', {
+      key: pemEncodedPublicKey,
+      audience: 'https://my-resource.example.com',
+    });
+
+    expect(error).toBeDefined();
+    expect(error?.message).toContain('Expected a string or an array of strings');
   });
 
   it('rejects an expired JWT when clockSkewInMs is explicitly 0', async () => {

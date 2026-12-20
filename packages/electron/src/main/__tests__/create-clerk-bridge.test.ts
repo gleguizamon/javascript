@@ -1,17 +1,24 @@
-import { app, ipcMain, protocol, shell } from 'electron';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { app, BrowserWindow, ipcMain, protocol, shell } from 'electron';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { OAUTH_TRANSPORT_CHANNELS, PASSKEY_CHANNELS } from '../../shared/ipc';
+import { OAUTH_TRANSPORT_CHANNELS, PASSKEY_CHANNELS, TOKEN_CACHE_CHANNELS } from '../../shared/ipc';
 import type { TokenStorage } from '../../shared/types';
 import { createClerkBridge } from '../create-clerk-bridge';
 
 vi.mock('electron', () => ({
   app: {
+    hasSingleInstanceLock: vi.fn(() => false),
     on: vi.fn(),
+    quit: vi.fn(),
+    releaseSingleInstanceLock: vi.fn(),
     removeListener: vi.fn(),
+    requestSingleInstanceLock: vi.fn(() => true),
     setAsDefaultProtocolClient: vi.fn(),
     userAgentFallback:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  },
+  BrowserWindow: {
+    fromWebContents: vi.fn(),
   },
   ipcMain: {
     handle: vi.fn(),
@@ -34,6 +41,29 @@ vi.mock('@clerk/electron-passkeys', () => ({
   },
 }));
 
+const originalPlatform = process.platform;
+const setPlatform = (platform: NodeJS.Platform) => {
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+};
+
+const createRendererWindow = () => ({
+  isDestroyed: vi.fn(() => false),
+  isMinimized: vi.fn(() => false),
+  restore: vi.fn(),
+  focus: vi.fn(),
+});
+
+const mainFrame = {};
+const windowSender = { mainFrame, getType: () => 'window' };
+const mainFrameEvent = { sender: windowSender, senderFrame: mainFrame } as unknown as Electron.IpcMainInvokeEvent;
+const subframeEvent = { sender: windowSender, senderFrame: {} } as unknown as Electron.IpcMainInvokeEvent;
+
+function getAppListener<T extends (...args: never[]) => void>(event: string): T | undefined {
+  return (vi.mocked(app.on).mock.calls as unknown as Array<[string, T]>).find(
+    ([registered]) => registered === event,
+  )?.[1];
+}
+
 describe('createClerkBridge', () => {
   const missingStorage = {} as Parameters<typeof createClerkBridge>[0];
   const storage: TokenStorage = {
@@ -44,8 +74,19 @@ describe('createClerkBridge', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // The single-instance lock is only used where `second-instance` delivers the callback.
+    setPlatform('linux');
+    vi.mocked(app.hasSingleInstanceLock).mockReturnValue(false);
+    vi.mocked(app.requestSingleInstanceLock).mockReturnValue(true);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     app.userAgentFallback =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  });
+
+  afterEach(() => {
+    setPlatform(originalPlatform);
+    vi.restoreAllMocks();
   });
 
   it('requires a storage adapter', () => {
@@ -55,7 +96,8 @@ describe('createClerkBridge', () => {
   it('sets up token persistence IPC handlers with the provided storage', () => {
     createClerkBridge({ storage });
 
-    expect(ipcMain.handle).toHaveBeenCalledTimes(3);
+    const channels = vi.mocked(ipcMain.handle).mock.calls.map(([channel]) => channel);
+    expect(channels).toEqual(expect.arrayContaining(Object.values(TOKEN_CACHE_CHANNELS)));
   });
 
   it('keeps the platform details when setting the app user-agent fallback', () => {
@@ -110,7 +152,6 @@ describe('createClerkBridge', () => {
         host: 'renderer',
         scheme: 'my-app',
         privileges: {
-          allowExtensions: true,
           allowServiceWorkers: true,
           bypassCSP: true,
           codeCache: true,
@@ -122,7 +163,6 @@ describe('createClerkBridge', () => {
       {
         scheme: 'my-app',
         privileges: {
-          allowExtensions: true,
           allowServiceWorkers: true,
           bypassCSP: true,
           codeCache: true,
@@ -191,7 +231,7 @@ describe('createClerkBridge', () => {
 
     clerk.cleanup();
 
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(3);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(5);
   });
 
   it('does not register passkey IPC handlers by default', () => {
@@ -217,7 +257,32 @@ describe('createClerkBridge', () => {
 
     clerk.cleanup();
 
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(6);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(8);
+  });
+
+  it('registers OAuth transport handlers that throw a Clerk error when renderer is not configured', () => {
+    createClerkBridge({ storage });
+
+    const getHandler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([registered]) => registered === channel)?.[1];
+
+    for (const channel of Object.values(OAUTH_TRANSPORT_CHANNELS)) {
+      const handler = getHandler(channel);
+      expect(handler).toBeDefined();
+      expect(() => handler?.(mainFrameEvent, 'https://accounts.example.com')).toThrow(
+        'Clerk: OAuth sign-in requires the renderer option',
+      );
+    }
+    expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
+  });
+
+  it('cleans up the missing-renderer OAuth transport handlers', () => {
+    const clerk = createClerkBridge({ storage });
+
+    clerk.cleanup();
+
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(OAUTH_TRANSPORT_CHANNELS.open);
   });
 
   it('cleans up OAuth transport handlers when renderer origin is configured', () => {
@@ -246,9 +311,238 @@ describe('createClerkBridge', () => {
       },
     });
 
+    expect(app.requestSingleInstanceLock).toHaveBeenCalledOnce();
     expect(ipcMain.handle).toHaveBeenCalledWith(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl, expect.any(Function));
     expect(ipcMain.handle).toHaveBeenCalledWith(OAUTH_TRANSPORT_CHANNELS.open, expect.any(Function));
     expect(app.setAsDefaultProtocolClient).toHaveBeenCalledWith('my-app');
+  });
+
+  it('quits a secondary instance before registering IPC handlers', () => {
+    vi.mocked(app.requestSingleInstanceLock).mockReturnValue(false);
+
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    expect(clerk.isPrimaryInstance).toBe(false);
+    expect(app.quit).toHaveBeenCalledOnce();
+    expect(ipcMain.handle).not.toHaveBeenCalled();
+    expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
+  });
+
+  it('reports the primary instance when the bridge finishes setup', () => {
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    expect(clerk.isPrimaryInstance).toBe(true);
+  });
+
+  it('does not touch the single-instance lock on macOS', () => {
+    setPlatform('darwin');
+
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+    clerk.cleanup();
+
+    expect(clerk.isPrimaryInstance).toBe(true);
+    expect(app.hasSingleInstanceLock).not.toHaveBeenCalled();
+    expect(app.requestSingleInstanceLock).not.toHaveBeenCalled();
+    expect(app.releaseSingleInstanceLock).not.toHaveBeenCalled();
+    expect(ipcMain.handle).toHaveBeenCalledWith(OAUTH_TRANSPORT_CHANNELS.open, expect.any(Function));
+  });
+
+  it('does not warn about disabled lock management on macOS', () => {
+    setPlatform('darwin');
+
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+      manageSingleInstanceLock: false,
+    });
+
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('reuses a single-instance lock acquired by the application', () => {
+    vi.mocked(app.hasSingleInstanceLock).mockReturnValue(true);
+
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+    clerk.cleanup();
+
+    expect(app.requestSingleInstanceLock).not.toHaveBeenCalled();
+    expect(app.releaseSingleInstanceLock).not.toHaveBeenCalled();
+  });
+
+  it('does not manage the single-instance lock when disabled', () => {
+    vi.mocked(app.hasSingleInstanceLock).mockReturnValue(true);
+
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+      manageSingleInstanceLock: false,
+    });
+    clerk.cleanup();
+
+    expect(app.requestSingleInstanceLock).not.toHaveBeenCalled();
+    expect(app.releaseSingleInstanceLock).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(ipcMain.handle).toHaveBeenCalledWith(OAUTH_TRANSPORT_CHANNELS.open, expect.any(Function));
+  });
+
+  it('warns when lock management is disabled and the application holds no lock', () => {
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+      manageSingleInstanceLock: false,
+    });
+
+    expect(app.requestSingleInstanceLock).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('manageSingleInstanceLock is false'));
+  });
+
+  it('releases the single-instance lock acquired by the bridge during cleanup', () => {
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+    clerk.cleanup();
+    clerk.cleanup();
+
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledOnce();
+  });
+
+  it('releases the single-instance lock when initialization throws', () => {
+    vi.mocked(protocol.registerSchemesAsPrivileged).mockImplementationOnce(() => {
+      throw new Error('Scheme was already registered');
+    });
+
+    expect(() =>
+      createClerkBridge({
+        storage,
+        renderer: {
+          host: 'renderer',
+          scheme: 'my-app',
+        },
+      }),
+    ).toThrow('Scheme was already registered');
+
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledOnce();
+  });
+
+  it('tears down handlers registered before initialization throws', () => {
+    vi.mocked(protocol.registerSchemesAsPrivileged).mockImplementationOnce(() => {
+      throw new Error('Scheme was already registered');
+    });
+
+    expect(() =>
+      createClerkBridge({
+        storage,
+        passkeys: true,
+        renderer: {
+          host: 'renderer',
+          scheme: 'my-app',
+        },
+      }),
+    ).toThrow('Scheme was already registered');
+
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(TOKEN_CACHE_CHANNELS.getToken);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(TOKEN_CACHE_CHANNELS.saveToken);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(TOKEN_CACHE_CHANNELS.clearToken);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(PASSKEY_CHANNELS.create);
+  });
+
+  it('surfaces the initialization error when a teardown also throws', () => {
+    vi.mocked(protocol.registerSchemesAsPrivileged).mockImplementationOnce(() => {
+      throw new Error('Scheme was already registered');
+    });
+    vi.mocked(ipcMain.removeHandler).mockImplementationOnce(() => {
+      throw new Error('Handler was already removed');
+    });
+
+    expect(() =>
+      createClerkBridge({
+        storage,
+        renderer: {
+          host: 'renderer',
+          scheme: 'my-app',
+        },
+      }),
+    ).toThrow('Scheme was already registered');
+
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledOnce();
+  });
+
+  it('releases the single-instance lock when cleanup throws', () => {
+    const clerk = createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    vi.mocked(ipcMain.removeHandler).mockImplementationOnce(() => {
+      throw new Error('Handler was already removed');
+    });
+
+    expect(() => clerk.cleanup()).toThrow('Handler was already removed');
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledOnce();
+  });
+
+  it('runs the remaining teardowns when one throws during cleanup', () => {
+    const clerk = createClerkBridge({
+      storage,
+      passkeys: true,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    // Teardowns drain in reverse, so this aborts the OAuth transport cleanup first.
+    vi.mocked(ipcMain.removeHandler).mockImplementationOnce(() => {
+      throw new Error('Handler was already removed');
+    });
+
+    expect(() => clerk.cleanup()).toThrow('Handler was already removed');
+
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(PASSKEY_CHANNELS.create);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(TOKEN_CACHE_CHANNELS.getToken);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(TOKEN_CACHE_CHANNELS.saveToken);
+    expect(ipcMain.removeHandler).toHaveBeenCalledWith(TOKEN_CACHE_CHANNELS.clearToken);
+    expect(app.releaseSingleInstanceLock).toHaveBeenCalledOnce();
   });
 
   it('derives the OAuth callback URL from the renderer origin', () => {
@@ -264,7 +558,54 @@ describe('createClerkBridge', () => {
       return channel === OAUTH_TRANSPORT_CHANNELS.getRedirectUrl;
     })?.[1];
 
-    expect(getRedirectUrlHandler?.({} as Electron.IpcMainInvokeEvent)).toBe('my-app://renderer/');
+    expect(getRedirectUrlHandler?.(mainFrameEvent)).toMatch(
+      /^my-app:\/\/renderer\/\?__clerk_oauth_attempt=[0-9a-f-]{36}$/,
+    );
+  });
+
+  it('rejects OAuth transport requests that do not originate from the main frame', async () => {
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const findHandler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([registered]) => registered === channel)?.[1];
+
+    expect(() => findHandler(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl)?.(subframeEvent)).toThrow('main frame');
+    await expect(
+      findHandler(OAUTH_TRANSPORT_CHANNELS.open)?.(subframeEvent, 'https://accounts.example.com/oauth'),
+    ).rejects.toThrow('main frame');
+    expect(shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('rejects OAuth transport requests from a <webview> whose top frame mimics the main frame', async () => {
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const findHandler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([registered]) => registered === channel)?.[1];
+
+    const webviewEvent = {
+      sender: { mainFrame, getType: () => 'webview' },
+      senderFrame: mainFrame,
+    } as unknown as Electron.IpcMainInvokeEvent;
+
+    expect(() => findHandler(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl)?.(webviewEvent)).toThrow('main frame');
+    await expect(
+      findHandler(OAUTH_TRANSPORT_CHANNELS.open)?.(webviewEvent, 'https://accounts.example.com/oauth'),
+    ).rejects.toThrow('main frame');
+    expect(shell.openExternal).not.toHaveBeenCalled();
   });
 
   it('opens OAuth URLs externally and resolves with the matching deep-link callback URL', async () => {
@@ -280,15 +621,229 @@ describe('createClerkBridge', () => {
     const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
       return channel === OAUTH_TRANSPORT_CHANNELS.open;
     })?.[1];
-    const openPromise = openHandler?.({} as Electron.IpcMainInvokeEvent, 'https://accounts.example.com/oauth');
-    const openUrlListener = vi.mocked(app.on).mock.calls.find(([event]) => event === 'open-url')?.[1] as (
-      event: Electron.Event,
-      url: string,
-    ) => void;
+    const openPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth');
+    const openUrlListener = getAppListener<(event: Electron.Event, url: string) => void>('open-url');
 
-    openUrlListener({ preventDefault: vi.fn() } as unknown as Electron.Event, 'my-app://renderer/?code=123');
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, 'my-app://renderer/?code=123');
 
     await expect(openPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
     expect(shell.openExternal).toHaveBeenCalledWith('https://accounts.example.com/oauth');
+  });
+
+  it('resolves OAuth through a matching second-instance argument', async () => {
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    const openPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth');
+    const secondInstanceListener = getAppListener<(event: Electron.Event, argv: string[]) => void>('second-instance');
+
+    secondInstanceListener?.({} as Electron.Event, [
+      '/opt/MyApp/my-app',
+      '--enable-features=UseOzonePlatform',
+      'my-app://renderer/?code=123',
+    ]);
+
+    await expect(openPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
+  });
+
+  it('restores and focuses the initiating window when the callback resolves', async () => {
+    const rendererWindow = createRendererWindow();
+    rendererWindow.isMinimized.mockReturnValue(true);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(rendererWindow as unknown as Electron.BrowserWindow);
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    const openPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth');
+    const secondInstanceListener = getAppListener<(event: Electron.Event, argv: string[]) => void>('second-instance');
+
+    secondInstanceListener?.({} as Electron.Event, ['/opt/MyApp/my-app', 'my-app://renderer/?code=123']);
+
+    await expect(openPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
+    expect(rendererWindow.restore).toHaveBeenCalledOnce();
+    expect(rendererWindow.focus).toHaveBeenCalledOnce();
+  });
+
+  it('does not focus a window that was destroyed during the flow', async () => {
+    const rendererWindow = createRendererWindow();
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(rendererWindow as unknown as Electron.BrowserWindow);
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    const openPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth');
+    const secondInstanceListener = getAppListener<(event: Electron.Event, argv: string[]) => void>('second-instance');
+
+    rendererWindow.isDestroyed.mockReturnValue(true);
+    secondInstanceListener?.({} as Electron.Event, ['/opt/MyApp/my-app', 'my-app://renderer/?code=123']);
+
+    await expect(openPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
+    expect(rendererWindow.focus).not.toHaveBeenCalled();
+  });
+
+  it('replaces a pending OAuth flow when a new one starts without settling the replaced one', async () => {
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    const firstSettled = vi.fn();
+    openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth?attempt=1').then(firstSettled, firstSettled);
+    const secondPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth?attempt=2');
+    const openUrlListener = getAppListener<(event: Electron.Event, url: string) => void>('open-url');
+
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, 'my-app://renderer/?code=123');
+    await expect(secondPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
+    expect(firstSettled).not.toHaveBeenCalled();
+  });
+
+  it('ignores a callback from a replaced attempt', async () => {
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const findHandler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([registered]) => registered === channel)?.[1];
+    const getRedirectUrl = () => String(findHandler(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl)?.(mainFrameEvent));
+    const open = (url: string) => findHandler(OAUTH_TRANSPORT_CHANNELS.open)?.(mainFrameEvent, url);
+
+    const firstRedirectUrl = getRedirectUrl();
+    void open('https://accounts.example.com/oauth?attempt=1');
+    const secondRedirectUrl = getRedirectUrl();
+    const secondPromise = open('https://accounts.example.com/oauth?attempt=2');
+    const openUrlListener = getAppListener<(event: Electron.Event, url: string) => void>('open-url');
+
+    const secondSettled = vi.fn();
+    secondPromise?.then(secondSettled, secondSettled);
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, `${firstRedirectUrl}&code=first`);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(secondSettled).not.toHaveBeenCalled();
+
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, `${secondRedirectUrl}&code=second`);
+    await expect(secondPromise).resolves.toEqual({ callbackUrl: `${secondRedirectUrl}&code=second` });
+  });
+
+  it('keeps a pending OAuth flow when a new request has an unsupported URL', async () => {
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    const pendingPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth');
+
+    await expect(openHandler?.(mainFrameEvent, 'file:///etc/passwd')).rejects.toThrow('unsupported OAuth URL protocol');
+
+    const openUrlListener = getAppListener<(event: Electron.Event, url: string) => void>('open-url');
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, 'my-app://renderer/?code=123');
+    await expect(pendingPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
+  });
+
+  it("does not let a replaced flow's launch failure reject the new flow", async () => {
+    let rejectFirstLaunch: (error: Error) => void = () => {};
+    vi.mocked(shell.openExternal)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirstLaunch = reject;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    void openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth?attempt=1');
+    const secondPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth?attempt=2');
+
+    rejectFirstLaunch(new Error('launch failed'));
+
+    const openUrlListener = getAppListener<(event: Electron.Event, url: string) => void>('open-url');
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, 'my-app://renderer/?code=123');
+    await expect(secondPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
+  });
+
+  it('does not leave an unhandled rejection when a flow is replaced while its browser is launching', async () => {
+    let resolveFirstLaunch: () => void = () => {};
+    vi.mocked(shell.openExternal)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            resolveFirstLaunch = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    createClerkBridge({
+      storage,
+      renderer: {
+        host: 'renderer',
+        scheme: 'my-app',
+      },
+    });
+
+    const openHandler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => {
+      return channel === OAUTH_TRANSPORT_CHANNELS.open;
+    })?.[1];
+    void openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth?attempt=1');
+    const secondPromise = openHandler?.(mainFrameEvent, 'https://accounts.example.com/oauth?attempt=2');
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    resolveFirstLaunch();
+
+    const openUrlListener = getAppListener<(event: Electron.Event, url: string) => void>('open-url');
+    openUrlListener?.({ preventDefault: vi.fn() } as unknown as Electron.Event, 'my-app://renderer/?code=123');
+    await expect(secondPromise).resolves.toEqual({ callbackUrl: 'my-app://renderer/?code=123' });
   });
 });

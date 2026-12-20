@@ -42,7 +42,7 @@ export type AuthenticateWithRedirectParams = {
   redirectUrlComplete: string;
 
   /**
-   * Whether to continue (i.e. PATCH) an existing SignUp (if present) or create a new SignUp.
+   * Whether to continue (i.e., PATCH) an existing SignUp (if present) or create a new SignUp.
    */
   continueSignUp?: boolean;
 
@@ -76,6 +76,10 @@ export type AuthenticateWithRedirectParams = {
    * Optional for `oauth_<provider>` or `enterprise_sso` strategies. The value to pass to the [OIDC prompt parameter](https://openid.net/specs/openid-connect-core-1_0.html#:~:text=prompt,reauthentication%20and%20consent.) in the generated OAuth redirect URL.
    */
   oidcPrompt?: string;
+  /**
+   * Optional per-attempt Slack workspace hint. Only supported with the `oauth_slack` strategy.
+   */
+  slackTeamIdHint?: string;
 
   /**
    * Internal OAuth callback context, consumed only when an OAuth transport completes the

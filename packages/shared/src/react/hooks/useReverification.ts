@@ -4,7 +4,7 @@ import { validateReverificationConfig } from '../../authorization';
 import { isReverificationHint, reverificationError } from '../../authorization-errors';
 import { ClerkRuntimeError, isClerkAPIResponseError } from '../../error';
 import { eventMethodCalled } from '../../telemetry';
-import type { Clerk, SessionVerificationLevel } from '../../types';
+import type { Clerk, ReverificationPrefill, ReverificationResult, SessionVerificationLevel } from '../../types';
 import { createDeferredPromise } from '../../utils/createDeferredPromise';
 import { useClerk } from './useClerk';
 import { useSafeLayoutEffect } from './useSafeLayoutEffect';
@@ -44,12 +44,17 @@ export type NeedsReverificationParameters = {
   cancel: () => void;
   /**
    * Marks the reverification process as complete and retries the original request.
+   * Pass the reverification result, if any.
    */
-  complete: () => void;
+  complete: (result?: ReverificationResult) => void;
   /**
    * The verification level required for the reverification process.
    */
   level: SessionVerificationLevel | undefined;
+  /**
+   * What the `prefill` option returned for this request, if set.
+   */
+  prefill?: ReverificationPrefill;
 };
 
 /**
@@ -57,7 +62,7 @@ export type NeedsReverificationParameters = {
  *
  * @interface
  */
-export type UseReverificationOptions = {
+export type UseReverificationOptions<Args extends any[] = any[]> = {
   /**
    * Handler for the reverification process. Opts out of using the default UI. Use this to build a custom UI.
    *
@@ -67,33 +72,70 @@ export type UseReverificationOptions = {
    * @param properties.level - The level returned with the reverification hint.
    */
   onNeedsReverification?: (properties: NeedsReverificationParameters) => void;
+  /**
+   * Returns values the reverification modal reuses instead of asking for them. It's called with the request's
+   * arguments when reverification is needed. Today it's used when the user resets a breached or compromised
+   * password to reverify: the modal saves `passwordReset.newPassword` with the reset code, so a password change
+   * form doesn't ask for its new password twice.
+   *
+   * If it throws, the request rejects with that error and no modal opens.
+   */
+  prefill?: (...args: Args) => ReverificationPrefill | undefined;
+};
+
+/**
+ * Options for the `passReverificationResult: true` overload.
+ *
+ * @interface
+ */
+export type UseReverificationWithResultOptions<Args extends any[] = any[]> = UseReverificationOptions<Args> & {
+  /**
+   * Must be `true` to pass the reverification result as the fetcher's first argument (`undefined` on the first call).
+   * The returned function takes the remaining arguments.
+   */
+  passReverificationResult: true;
 };
 
 /**
  * @interface
  */
-type UseReverificationResult<Fetcher extends (...args: any[]) => Promise<any> | undefined> = (
-  ...args: Parameters<Fetcher>
-) => Promise<ExcludeClerkError<Awaited<ReturnType<Fetcher>>>>;
+type UseReverificationResult<
+  Fetcher extends (...args: any[]) => Promise<any> | undefined,
+  Args extends any[] = Parameters<Fetcher>,
+> = (...args: Args) => Promise<ExcludeClerkError<Awaited<ReturnType<Fetcher>>>>;
 
 /**
+ * Keep the general overload last: `typeof useReverification<Fetcher>` and `Parameters<typeof useReverification>`
+ * resolve to it.
+ *
  * @interface
  */
-type UseReverification = <
-  Fetcher extends (...args: any[]) => Promise<any> | undefined,
-  Options extends UseReverificationOptions = UseReverificationOptions,
->(
-  /**
-   * A function that returns a promise.
-   */
-  fetcher: Fetcher,
-  /**
-   * Optional configuration object extending [`UseReverificationOptions`](https://clerk.com/docs/reference/hooks/use-reverification#use-reverification-options).
-   */
-  options?: Options,
-) => UseReverificationResult<Fetcher>;
+type UseReverification = {
+  <Args extends any[], Return extends Promise<any> | undefined>(
+    /**
+     * A function that returns a promise. Its first argument is the reverification result.
+     */
+    fetcher: (reverification: ReverificationResult | undefined, ...args: Args) => Return,
+    /**
+     * Configuration object extending [`UseReverificationOptions`](https://clerk.com/docs/reference/hooks/use-reverification#usereverificationoptions).
+     */
+    options: UseReverificationWithResultOptions<Args>,
+  ): (...args: Args) => Promise<ExcludeClerkError<Awaited<Return>>>;
+  <Fetcher extends (...args: any[]) => Promise<any> | undefined>(
+    /**
+     * A function that returns a promise.
+     */
+    fetcher: Fetcher,
+    /**
+     * Optional configuration. See [`UseReverificationWithResultOptions`](#usereverificationwithresultoptions) below for the `passReverificationResult: true`
+     * overload.
+     */
+    options?: UseReverificationOptions<Parameters<Fetcher>> & { passReverificationResult?: undefined },
+  ): UseReverificationResult<Fetcher>;
+};
 
 type CreateReverificationHandlerParams = UseReverificationOptions & {
+  passReverificationResult?: boolean;
   openUIComponent: Clerk['__internal_openReverification'];
   telemetry: Clerk['telemetry'];
 };
@@ -108,8 +150,11 @@ function createReverificationHandler(params: CreateReverificationHandlerParams) 
   function assertReverification<Fetcher extends (...args: any[]) => Promise<any> | undefined>(
     fetcher: Fetcher,
   ): (...args: Parameters<Fetcher>) => Promise<ExcludeClerkError<Awaited<ReturnType<Fetcher>>>> {
+    const callFetcher = (reverification: ReverificationResult | undefined, args: unknown[]) =>
+      params.passReverificationResult ? fetcher(reverification, ...args) : fetcher(...args);
+
     return (async (...args: Parameters<Fetcher>) => {
-      let result = await resolveResult(fetcher(...args));
+      let result = await resolveResult(callFetcher(undefined, args));
 
       if (isReverificationHint(result)) {
         /**
@@ -129,9 +174,11 @@ function createReverificationHandler(params: CreateReverificationHandlerParams) 
           );
         };
 
-        const complete = () => {
-          resolvers.resolve(true);
+        const complete = (reverificationResult?: ReverificationResult) => {
+          resolvers.resolve(reverificationResult);
         };
+
+        const prefill = params.prefill?.(...args);
 
         if (params.onNeedsReverification === undefined) {
           /**
@@ -140,6 +187,10 @@ function createReverificationHandler(params: CreateReverificationHandlerParams) 
            */
           params.openUIComponent?.({
             level: level,
+            resetPassword: prefill?.passwordReset && {
+              password: prefill.passwordReset.newPassword,
+              signOutOfOtherSessions: prefill.passwordReset.signOutOfOtherSessions,
+            },
             afterVerification: complete,
             afterVerificationCancelled: cancel,
           });
@@ -148,18 +199,19 @@ function createReverificationHandler(params: CreateReverificationHandlerParams) 
             cancel,
             complete,
             level,
+            prefill,
           });
         }
 
         /**
          * Wait until the promise from above have been resolved or rejected
          */
-        await resolvers.promise;
+        const reverificationResult = (await resolvers.promise) as ReverificationResult | undefined;
 
         /**
          * After the promise resolved successfully try the original request one more time
          */
-        result = await resolveResult(fetcher(...args));
+        result = await resolveResult(callFetcher(reverificationResult, args));
       }
 
       return result;
@@ -202,8 +254,8 @@ function createReverificationHandler(params: CreateReverificationHandlerParams) 
  *   const handleClick = async () => {
  *     try {
  *       const myData = await enhancedFetcher()
- *       //     ^ is types as `MyData`
- *     } catch (e) {
+ *       //     ^ is typed as `MyData`
+ *     } catch (err) {
  *       // Handle error returned from the fetcher here
  *
  *       // You can also handle cancellation with the following
@@ -216,8 +268,35 @@ function createReverificationHandler(params: CreateReverificationHandlerParams) 
  *   return <button onClick={handleClick}>Update User</button>
  * }
  * ```
+ *
+ * ### Handle a password reset during reverification
+ *
+ * If reverification reset the password, Clerk already saved the new password. Reload the user instead of sending the
+ * original password update again. `prefill` passes the new password to the modal, so the user isn't asked for it twice.
+ *
+ * ```tsx
+ * const updatePassword = useReverification(
+ *   (reverification, currentUser: UserResource, params: UpdateUserPasswordParams) =>
+ *     reverification?.passwordReset ? currentUser.reload() : currentUser.updatePassword(params),
+ *   {
+ *     passReverificationResult: true,
+ *     prefill: (_currentUser, params) => ({
+ *       passwordReset: {
+ *         newPassword: params.newPassword,
+ *         signOutOfOtherSessions: !!params.signOutOfOtherSessions,
+ *       },
+ *     }),
+ *   },
+ * );
+ *
+ * // In the submit handler, once `user` is loaded:
+ * await updatePassword(user, { newPassword, signOutOfOtherSessions: true });
+ * ```
  */
-export const useReverification: UseReverification = (fetcher, options) => {
+export const useReverification = ((
+  fetcher: (...args: any[]) => Promise<any> | undefined,
+  options?: UseReverificationOptions & { passReverificationResult?: true },
+) => {
   const { __internal_openReverification, telemetry } = useClerk();
   const fetcherRef = useRef(fetcher);
   const optionsRef = useRef(options);
@@ -225,6 +304,8 @@ export const useReverification: UseReverification = (fetcher, options) => {
   telemetry?.record(
     eventMethodCalled('useReverification', {
       onNeedsReverification: Boolean(options?.onNeedsReverification),
+      passReverificationResult: Boolean(options?.passReverificationResult),
+      prefill: Boolean(options?.prefill),
     }),
   );
 
@@ -234,8 +315,10 @@ export const useReverification: UseReverification = (fetcher, options) => {
     optionsRef.current = options;
   });
 
+  // The returned function's parameters depend on `passReverificationResult`, which the
+  // overloads of `UseReverification` describe.
   return useCallback(
-    (...args) => {
+    (...args: unknown[]) => {
       const handler = createReverificationHandler({
         openUIComponent: __internal_openReverification,
         telemetry,
@@ -245,4 +328,4 @@ export const useReverification: UseReverification = (fetcher, options) => {
     },
     [__internal_openReverification, telemetry],
   );
-};
+}) as UseReverification;

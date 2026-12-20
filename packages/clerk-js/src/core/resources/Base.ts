@@ -1,16 +1,19 @@
 import { isValidBrowserOnline } from '@clerk/shared/browser';
 import { ClerkAPIResponseError, ClerkRuntimeError } from '@clerk/shared/error';
+import { isPasswordConfirmationError } from '@clerk/shared/internal/clerk-js/passwordConfirmation';
 import { isProductionFromPublishableKey } from '@clerk/shared/keys';
 import type {
   ClerkAPIErrorJSON,
   ClerkResourceJSON,
   ClerkResourceReloadParams,
+  ClientResource,
   DeletedObjectJSON,
 } from '@clerk/shared/types';
 
 import { debugLogger } from '@/utils/debug';
 
 import { clerkMissingFapiClientInResources } from '../errors';
+import { eventBus, events } from '../events';
 import type { FapiClient, FapiRequestInit, FapiResponse, FapiResponseJSON, HTTPMethod } from '../fapiClient';
 import { FraudProtection } from '../fraudProtection';
 import { type Clerk, getClientResourceFromPayload } from './internal';
@@ -19,13 +22,24 @@ export type BaseFetchOptions = ClerkResourceReloadParams & {
   forceUpdateClient?: boolean;
   skipUpdateClient?: boolean;
   fetchMaxTries?: number;
+  abortSignal?: AbortSignal;
 };
 
 export type BaseMutateParams = {
   action?: string;
   body?: any;
+  coalesce?: boolean;
   method?: HTTPMethod;
   path?: string;
+  signal?: AbortSignal;
+};
+
+const COALESCED_POST_TTL_MS = 30_000;
+
+type PendingCoalescedPost<T> = {
+  promise: Promise<T>;
+  controller: AbortController;
+  expiresAt: number;
 };
 
 function assertProductionKeysOnDev(statusCode: number, payloadErrors?: ClerkAPIErrorJSON[]) {
@@ -56,6 +70,8 @@ export abstract class BaseResource {
   static clerk: Clerk;
   id?: string;
   pathRoot = '';
+
+  #pendingCoalescedPosts?: Map<string, PendingCoalescedPost<this>>;
 
   static get fapiClient(): FapiClient {
     return BaseResource.clerk.getFapiClient();
@@ -90,8 +106,15 @@ export abstract class BaseResource {
     let fapiResponse: FapiResponse<J>;
     const { fetchMaxTries } = opts;
 
+    let fapiRequestInit = requestInit;
+    if (requestInit.method === 'GET' && opts.forceUpdateClient) {
+      const search = new URLSearchParams(requestInit.search);
+      search.set('_include_client', 'true');
+      fapiRequestInit = { ...requestInit, search };
+    }
+
     try {
-      fapiResponse = await BaseResource.fapiClient.request<J>(requestInit, { fetchMaxTries });
+      fapiResponse = await BaseResource.fapiClient.request<J>(fapiRequestInit, { fetchMaxTries });
     } catch (e) {
       // TODO: This should be the default behavior in the next major version, as long as we have a way to handle the requests more gracefully when offline
       if (this.shouldRethrowOfflineNetworkErrors()) {
@@ -115,7 +138,7 @@ export abstract class BaseResource {
     }
 
     const { payload, status, statusText, headers } = fapiResponse;
-
+    const errors = payload?.errors ?? [];
     if (headers) {
       const country = headers.get('x-country');
 
@@ -123,8 +146,17 @@ export abstract class BaseResource {
     }
 
     // TODO: Link to Client payload piggybacking design document
-    if ((requestInit.method !== 'GET' || opts.forceUpdateClient) && !opts.skipUpdateClient) {
+    const shouldUpdateClient = (requestInit.method !== 'GET' || opts.forceUpdateClient) && !opts.skipUpdateClient;
+    if (status === 422 && isPasswordConfirmationError(errors[0]) && errors[0]?.meta?.remaining_attempts === 0) {
+      await BaseResource.clerk.__internal_handleSessionEnded(
+        shouldUpdateClient ? getClientResourceFromPayload(payload) : undefined,
+      );
+    } else if (shouldUpdateClient) {
+      const clientChanged = clientChangedBasedOnUats(() => BaseResource.clerk?.client);
       this._updateClient<J>(payload);
+      if (clientChanged()) {
+        eventBus.emit(events.ClientChanged, null);
+      }
     }
 
     if (status >= 200 && status <= 299) {
@@ -132,9 +164,8 @@ export abstract class BaseResource {
     }
 
     if (status >= 400) {
-      const errors = payload?.errors as ClerkAPIErrorJSON[];
-      const message = errors?.[0]?.long_message;
-      const code = errors?.[0]?.code;
+      const message = errors[0]?.long_message;
+      const code = errors[0]?.code;
 
       // Handle 401 errors based on the specific error code:
       // - dev_browser_unauthenticated: reset the dev browser token
@@ -207,6 +238,7 @@ export abstract class BaseResource {
         method: 'GET',
         path: this.path(),
         rotatingTokenNonce: opts.rotatingTokenNonce,
+        signal: opts.abortSignal,
       },
       opts,
     );
@@ -215,9 +247,9 @@ export abstract class BaseResource {
   }
 
   protected async _baseMutate<J extends ClerkResourceJSON | null>(params: BaseMutateParams): Promise<this> {
-    const { action, body, method, path } = params;
+    const { action, body, method, path, signal } = params;
     // TODO @userland-errors:
-    const json = await BaseResource._fetch<J>({ method, path: path || this.path(action), body });
+    const json = await BaseResource._fetch<J>({ method, path: path || this.path(action), body, signal });
     return this.fromJSON((json?.response || json) as J);
   }
 
@@ -228,7 +260,32 @@ export abstract class BaseResource {
   }
 
   protected async _basePost<J extends ClerkResourceJSON | null>(params: BaseMutateParams = {}): Promise<this> {
-    return this._baseMutate<J>({ ...params, method: 'POST' });
+    if (!params.coalesce) {
+      return this._baseMutate<J>({ ...params, method: 'POST' });
+    }
+
+    const key = this.#coalescedPostKey(params);
+    const posts = (this.#pendingCoalescedPosts ??= new Map());
+    const pending = posts.get(key);
+    if (pending && Date.now() < pending.expiresAt) {
+      return pending.promise;
+    }
+
+    const controller = new AbortController();
+    const promise = this._baseMutate<J>({ ...params, method: 'POST', signal: controller.signal }).finally(() => {
+      if (posts.get(key)?.promise === promise) {
+        posts.delete(key);
+      }
+    });
+    posts.set(key, { promise, controller, expiresAt: Date.now() + COALESCED_POST_TTL_MS });
+    return promise;
+  }
+
+  #coalescedPostKey(params: BaseMutateParams): string {
+    const body = Object.entries(params.body ?? {})
+      .filter(([, value]) => value !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : 1));
+    return JSON.stringify([this.id, params.path, params.action, body]);
   }
 
   protected async _basePostBypass<J extends ClerkResourceJSON>(params: BaseMutateParams = {}): Promise<this> {
@@ -251,4 +308,21 @@ export abstract class BaseResource {
     const experimental = BaseResource.clerk?.__internal_getOption?.('experimental');
     return experimental?.rethrowOfflineNetworkErrors || false;
   }
+}
+
+function clientUats(client: ClientResource | null | undefined): string {
+  return (client?.sessions ?? [])
+    .flatMap(session => [
+      session.user?.updatedAt?.getTime(),
+      ...(session.user?.organizationMemberships ?? []).flatMap(membership => [
+        membership.updatedAt?.getTime(),
+        membership.organization?.updatedAt?.getTime(),
+      ]),
+    ])
+    .join();
+}
+
+function clientChangedBasedOnUats(getClient: () => ClientResource | null | undefined): () => boolean {
+  const before = clientUats(getClient());
+  return () => clientUats(getClient()) !== before;
 }

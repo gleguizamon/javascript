@@ -1,3 +1,4 @@
+import { backupCodePrefFactorComparator } from '@clerk/shared/internal/clerk-js/factorSorting';
 import type { SignInSecondFactor } from '@clerk/shared/types';
 import React from 'react';
 
@@ -8,10 +9,11 @@ import { ArrowBlockButton } from '@/elements/ArrowBlockButton';
 import { Card } from '@/elements/Card';
 import { useCardState } from '@/elements/contexts';
 import { Header } from '@/elements/Header';
-import { backupCodePrefFactorComparator } from '@/utils/factorSorting';
+import { useIsWebAuthnSupported } from '@/hooks';
 import { formatSafeIdentifier } from '@/utils/formatSafeIdentifier';
 
 import { HavingTrouble } from './HavingTrouble';
+import { isOfferableSecondFactor } from './utils';
 
 export type AlternativeMethodsProps = {
   onBackLinkClick: React.MouseEventHandler | undefined;
@@ -39,6 +41,7 @@ const AlternativeMethodsList = (props: AlternativeMethodsProps & { onHavingTroub
   const { onHavingTroubleClick, onFactorSelected, onBackLinkClick } = props;
   const card = useCardState();
   const { supportedSecondFactors } = useCoreSignIn();
+  const webAuthnSupported = useIsWebAuthnSupported();
 
   return (
     <Flow.Part part='alternativeMethods'>
@@ -56,17 +59,20 @@ const AlternativeMethodsList = (props: AlternativeMethodsProps & { onHavingTroub
           >
             <Col gap={2}>
               {supportedSecondFactors &&
-                supportedSecondFactors.sort(backupCodePrefFactorComparator).map((factor, i) => (
-                  <ArrowBlockButton
-                    textLocalizationKey={getButtonLabel(factor)}
-                    elementDescriptor={descriptors.alternativeMethodsBlockButton}
-                    textElementDescriptor={descriptors.alternativeMethodsBlockButtonText}
-                    arrowElementDescriptor={descriptors.alternativeMethodsBlockButtonArrow}
-                    key={i}
-                    isDisabled={card.isLoading}
-                    onClick={() => onFactorSelected(factor)}
-                  />
-                ))}
+                supportedSecondFactors
+                  .filter(factor => isOfferableSecondFactor(factor, webAuthnSupported))
+                  .sort(backupCodePrefFactorComparator)
+                  .map((factor, i) => (
+                    <ArrowBlockButton
+                      textLocalizationKey={getButtonLabel(factor)}
+                      elementDescriptor={descriptors.alternativeMethodsBlockButton}
+                      textElementDescriptor={descriptors.alternativeMethodsBlockButtonText}
+                      arrowElementDescriptor={descriptors.alternativeMethodsBlockButtonArrow}
+                      key={i}
+                      isDisabled={card.isLoading}
+                      onClick={() => onFactorSelected(factor)}
+                    />
+                  ))}
             </Col>
             <Card.Action elementId='alternativeMethods'>
               {onBackLinkClick && (
@@ -111,6 +117,8 @@ export function getButtonLabel(factor: SignInSecondFactor): LocalizationKey {
       return localizationKeys('signIn.alternativeMethods.blockButton__emailLink', {
         identifier: formatSafeIdentifier(factor.safeIdentifier) || '',
       });
+    case 'passkey':
+      return localizationKeys('signIn.alternativeMethods.blockButton__passkey');
     default:
       ((_: never) => _)(factor);
       throw new Error('Invalid sign in strategy');

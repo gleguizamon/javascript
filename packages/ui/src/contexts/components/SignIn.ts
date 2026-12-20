@@ -1,6 +1,7 @@
-import { SIGN_IN_INITIAL_VALUE_KEYS } from '@clerk/shared/internal/clerk-js/constants';
+import { SIGN_IN_INITIAL_VALUE_KEYS, SIGN_UP_MODES } from '@clerk/shared/internal/clerk-js/constants';
 import { RedirectUrls } from '@clerk/shared/internal/clerk-js/redirectUrls';
 import { getTaskEndpoint } from '@clerk/shared/internal/clerk-js/sessionTasks';
+import { buildSignInUrls } from '@clerk/shared/internal/clerk-js/signInUrls';
 import { buildURL } from '@clerk/shared/internal/clerk-js/url';
 import { useClerk } from '@clerk/shared/react';
 import type { DecorateUrl, SessionResource } from '@clerk/shared/types';
@@ -12,6 +13,7 @@ import { useEnvironment, useOptions } from '../../contexts';
 import type { ParsedQueryString } from '../../router';
 import { useRouter } from '../../router';
 import type { SignInCtx } from '../../types';
+import { warnAboutPasswordInSignInOrUpFlow } from '../../utils/warnAboutPasswordInSignInOrUpFlow';
 import { clerkWindowNavigate } from '../../utils/windowNavigate';
 import { getInitialValuesFromQueryParams } from '../utils';
 
@@ -22,6 +24,7 @@ export type SignInContextType = Omit<SignInCtx, 'fallbackRedirectUrl' | 'forceRe
   signInUrl: string;
   signUpContinueUrl: string;
   signUpProtectCheckUrl: string;
+  signUpEnterpriseConnectionsUrl: string;
   authQueryString: string | null;
   afterSignUpUrl: string;
   afterSignInUrl: string;
@@ -30,6 +33,7 @@ export type SignInContextType = Omit<SignInCtx, 'fallbackRedirectUrl' | 'forceRe
   emailLinkRedirectUrl: string;
   ssoCallbackUrl: string;
   isCombinedFlow: boolean;
+  signUpIfMissingEnabled: boolean;
   navigateOnSetActive: (opts: {
     session: SessionResource;
     redirectUrl: string;
@@ -86,18 +90,11 @@ export const useSignInContext = (): SignInContextType => {
   const navigateAfterSignIn = () => navigate(afterSignInUrl);
 
   // The `ctx` object here refers to the SignIn component's props.
-  // SignIn's own options won't have a `signInUrl` property, so we have to get the value
-  // from the `path` prop instead, when the routing is set to 'path'.
-  let signInUrl = (ctx.routing === 'path' && ctx.path) || options.signInUrl || displayConfig.signInUrl;
-  let signUpUrl = isCombinedFlow
-    ? (ctx.routing === 'path' && ctx.path) || options.signUpUrl || displayConfig.signUpUrl
-    : ctx.signUpUrl || options.signUpUrl || displayConfig.signUpUrl;
-  let waitlistUrl = ctx.waitlistUrl || options.waitlistUrl || displayConfig.waitlistUrl;
-
-  const preservedParams = redirectUrls.getPreservedSearchParams();
-  signInUrl = buildURL({ base: signInUrl, hashSearchParams: [queryParams, preservedParams] }, { stringify: true });
-  signUpUrl = buildURL({ base: signUpUrl, hashSearchParams: [queryParams, preservedParams] }, { stringify: true });
-  waitlistUrl = buildURL({ base: waitlistUrl, hashSearchParams: [queryParams, preservedParams] }, { stringify: true });
+  const {
+    signInUrl,
+    signUpUrl: separateSignUpUrl,
+    waitlistUrl,
+  } = buildSignInUrls({ props: ctx, options, displayConfig, queryParams, redirectUrls });
 
   const authQueryString = redirectUrls.toSearchParams().toString();
 
@@ -117,21 +114,47 @@ export const useSignInContext = (): SignInContextType => {
     baseUrl: signInUrl,
     authQueryString,
     path: ctx.path,
-    endpoint: isCombinedFlow ? '/create' + SSO_CALLBACK_PATH_ROUTE : SSO_CALLBACK_PATH_ROUTE,
+    endpoint:
+      isCombinedFlow && ctx.routing !== 'virtual' ? '/create' + SSO_CALLBACK_PATH_ROUTE : SSO_CALLBACK_PATH_ROUTE,
   });
 
-  if (isCombinedFlow) {
-    signUpUrl = buildURL(
-      { base: signInUrl, hashPath: '/create', hashSearchParams: [queryParams, preservedParams] },
-      { stringify: true },
-    );
+  const signUpUrl = isCombinedFlow
+    ? buildURL(
+        {
+          base: signInUrl,
+          hashPath: '/create',
+          hashSearchParams: [queryParams, redirectUrls.getPreservedSearchParams()],
+        },
+        { stringify: true },
+      )
+    : separateSignUpUrl;
+
+  // Static preconditions of the sign-up-if-missing flow, shared by SignInStart (which requests
+  // `signUpIfMissing` on sign-in create) and the factor-one cards (which handle the resulting
+  // `transferable` verification status). Per-attempt conditions (identifier type, password use)
+  // stay at the call sites.
+  // `attackProtection` is optional-chained because it is introduced alongside this flow: an app
+  // pinned to an older clerk-js runtime builds a `UserSettings` resource without the field.
+  const signUpIfMissingEnabled =
+    isCombinedFlow &&
+    Boolean(userSettings.attackProtection?.enumeration_protection?.enabled) &&
+    signUpMode === SIGN_UP_MODES.PUBLIC;
+
+  if (clerk.instanceType === 'development') {
+    warnAboutPasswordInSignInOrUpFlow({
+      signUpIfMissingEnabled,
+      passwordEnabled: userSettings.instanceIsPasswordBased,
+    });
   }
 
   const signUpContinueUrl = buildURL({ base: signUpUrl, hashPath: '/continue' }, { stringify: true });
-  // Built off `signUpUrl`, which is rewritten to `<signInUrl>#/create` in the combined flow, so this
-  // resolves to the embedded `…/create/protect-check` route there and the standalone sign-up route
-  // otherwise — keeping a Protect-gated sign-up inside whichever component is mounted.
+  // Built off `signUpUrl`, which is `<signInUrl>#/create` in the combined flow. That hash form only reaches
+  // the embedded route on a fresh page load; navigation inside the mounted component uses relative `create/*` paths.
   const signUpProtectCheckUrl = buildURL({ base: signUpUrl, hashPath: '/protect-check' }, { stringify: true });
+  const signUpEnterpriseConnectionsUrl = buildURL(
+    { base: signUpUrl, hashPath: '/enterprise-connections' },
+    { stringify: true },
+  );
 
   const navigateOnSetActive = async ({
     session,
@@ -193,10 +216,12 @@ export const useSignInContext = (): SignInContextType => {
     navigateAfterSignIn,
     signUpContinueUrl,
     signUpProtectCheckUrl,
+    signUpEnterpriseConnectionsUrl,
     queryParams,
     initialValues: { ...ctx.initialValues, ...initialValuesFromQueryParams },
     authQueryString,
     isCombinedFlow,
+    signUpIfMissingEnabled,
     navigateOnSetActive,
     taskUrl,
   };

@@ -63,6 +63,25 @@ describe('OrganizationMembers', () => {
     expect(getByRole('tab', { name: /Requests/i })).toBeInTheDocument();
   });
 
+  it('shows requests with Access & Onboarding while domains is turned off', async () => {
+    const { wrapper, fixtures } = await createFixtures(f => {
+      f.withOrganizations();
+      f.withAccessAndOnboarding();
+      f.withUser({ email_addresses: ['test@clerk.com'], organization_memberships: ['Org1'] });
+    });
+
+    fixtures.clerk.organization?.getInvitations.mockRejectedValue(null);
+    fixtures.clerk.organization?.getMemberships.mockRejectedValue(null);
+    fixtures.clerk.organization?.getMembershipRequests.mockRejectedValue(null);
+    fixtures.clerk.organization?.getRoles.mockRejectedValue(null);
+
+    const { getByRole, container } = render(<OrganizationMembers />, { wrapper });
+
+    await waitForLoadingCompleted(container);
+
+    expect(getByRole('tab', { name: /Requests/i })).toBeInTheDocument();
+  });
+
   it('shows an invite button inside invitations tab if the current user is an admin', async () => {
     const { wrapper, fixtures } = await createFixtures(f => {
       f.withOrganizations();
@@ -218,6 +237,52 @@ describe('OrganizationMembers', () => {
     expect(queryByText('test_user2')).toBeInTheDocument();
     expect(queryByText('First2 Last2')).toBeInTheDocument();
     expect(queryByText('Member')).toBeInTheDocument();
+  });
+
+  it('marks deprovisioned members as disabled', async () => {
+    const membersList: OrganizationMembershipResource[] = [
+      createFakeMember({
+        id: '1',
+        orgId: '1',
+        role: 'admin',
+        identifier: 'deprovisioned_user',
+        deprovisioned: true,
+      }),
+    ];
+    const { wrapper, fixtures } = await createFixtures(f => {
+      f.withOrganizations();
+      f.withUser({
+        email_addresses: ['test@clerk.com'],
+        organization_memberships: [{ name: 'Org1', id: '1' }],
+      });
+    });
+
+    fixtures.clerk.organization?.getInvitations.mockRejectedValue(null);
+    fixtures.clerk.organization?.getMemberships.mockResolvedValue({ data: membersList, total_count: 1 });
+    fixtures.clerk.organization?.getRoles.mockResolvedValue({
+      total_count: 1,
+      data: [
+        {
+          pathRoot: '',
+          reload: vi.fn(),
+          id: 'admin',
+          key: 'admin',
+          name: 'Admin',
+          description: '',
+          permissions: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+    });
+
+    const { container, getByText, getByRole } = render(<OrganizationMembers />, { wrapper });
+
+    await waitForLoadingCompleted(container);
+
+    expect(container.querySelector('[data-localization-key="badge__deprovisioned"]')).toBeInTheDocument();
+    expect(getByText('deprovisioned_user').closest('tr')).toHaveAttribute('aria-disabled', 'true');
+    expect(getByRole('button', { name: 'Admin' })).toBeDisabled();
   });
 
   it('display pagination counts for 2 pages', async () => {

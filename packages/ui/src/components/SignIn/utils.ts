@@ -1,25 +1,16 @@
-import type {
-  PhoneCodeChannel,
-  PreferredSignInStrategy,
-  SignInFactor,
-  SignInResource,
-  SignInStrategy,
-} from '@clerk/shared/types';
+import type { PhoneCodeChannel, SignInFactor, SignInResource, SignInStrategy } from '@clerk/shared/types';
 import { titleize } from '@clerk/shared/underscore';
-import { isWebAuthnSupported } from '@clerk/shared/webauthn';
 
+import { isEmail } from '@/ui/utils/emailUtils';
 import { getPreferredPhoneCodeChannelByCountry } from '@/ui/utils/phoneUtils';
 import type { FormControlState } from '@/ui/utils/useFormControl';
 
-import { PREFERRED_SIGN_IN_STRATEGIES } from '../../common/constants';
-import { otpPrefFactorComparator, passwordPrefFactorComparator } from '../../utils/factorSorting';
+export function isOfferableSecondFactor(factor: { strategy: SignInStrategy }, webAuthnSupported: boolean): boolean {
+  return factor.strategy !== 'passkey' || webAuthnSupported;
+}
 
-const factorForIdentifier = (i: string | null) => (f: SignInFactor) => {
-  return 'safeIdentifier' in f && f.safeIdentifier === i;
-};
-
-function findPasskeyStrategy(factors: SignInFactor[]): SignInFactor | null {
-  if (isWebAuthnSupported()) {
+function findPasskeyStrategy(factors: SignInFactor[], webAuthnSupported: boolean): SignInFactor | null {
+  if (webAuthnSupported) {
     // @ts-ignore
     const passkeyFactor = factors.find(({ strategy }) => strategy === 'passkey');
 
@@ -28,54 +19,6 @@ function findPasskeyStrategy(factors: SignInFactor[]): SignInFactor | null {
     }
   }
   return null;
-}
-
-function determineStrategyWhenPasswordIsPreferred(
-  factors: SignInFactor[],
-  identifier: string | null,
-): SignInFactor | null {
-  const passkeyFactor = findPasskeyStrategy(factors);
-  if (passkeyFactor) {
-    return passkeyFactor;
-  }
-  const selected = factors.sort(passwordPrefFactorComparator)[0];
-  if (selected.strategy === 'password') {
-    return selected;
-  }
-  return factors.find(factorForIdentifier(identifier)) || selected || null;
-}
-
-function determineStrategyWhenOTPIsPreferred(factors: SignInFactor[], identifier: string | null): SignInFactor | null {
-  const passkeyFactor = findPasskeyStrategy(factors);
-  if (passkeyFactor) {
-    return passkeyFactor;
-  }
-  const sortedBasedOnPrefFactor = factors.sort(otpPrefFactorComparator);
-  const forIdentifier = sortedBasedOnPrefFactor.find(factorForIdentifier(identifier));
-  if (forIdentifier) {
-    return forIdentifier;
-  }
-  const firstBasedOnPref = sortedBasedOnPrefFactor[0];
-  if (firstBasedOnPref.strategy === 'email_link') {
-    return firstBasedOnPref;
-  }
-  return factors.find(factorForIdentifier(identifier)) || firstBasedOnPref || null;
-}
-
-// The algorithm can be found at
-// https://www.notion.so/clerkdev/Implement-sign-in-alt-methods-e6e60ffb644645b3a0553b50556468ce
-export function determineStartingSignInFactor(
-  firstFactors: SignInFactor[] | null,
-  identifier: string | null,
-  preferredSignInStrategy: PreferredSignInStrategy,
-): SignInFactor | null | undefined {
-  if (!firstFactors || firstFactors.length === 0) {
-    return null;
-  }
-
-  return preferredSignInStrategy === PREFERRED_SIGN_IN_STRATEGIES.Password
-    ? determineStrategyWhenPasswordIsPreferred(firstFactors, identifier)
-    : determineStrategyWhenOTPIsPreferred(firstFactors, identifier);
 }
 
 export function determineSalutation(signIn: Partial<SignInResource>): string {
@@ -95,10 +38,20 @@ export function factorHasLocalStrategy(factor: SignInFactor | undefined | null):
   return localStrategies.includes(factor.strategy);
 }
 
-// The priority of second factors is: TOTP -> Phone code -> any other factor
-export function determineStartingSignInSecondFactor(secondFactors: SignInFactor[] | null): SignInFactor | null {
+// The priority of second factors is: Passkey -> TOTP -> Phone code -> any other factor.
+// Passkey is only offered where WebAuthn is supported — without it the passkey
+// card is a dead end, so fall through to the enrolled code-based factors instead.
+export function determineStartingSignInSecondFactor(
+  secondFactors: SignInFactor[] | null,
+  webAuthnSupported: boolean,
+): SignInFactor | null {
   if (!secondFactors || secondFactors.length === 0) {
     return null;
+  }
+
+  const passkeyFactor = findPasskeyStrategy(secondFactors, webAuthnSupported);
+  if (passkeyFactor) {
+    return passkeyFactor;
   }
 
   const totpFactor = secondFactors.find(f => f.strategy === 'totp');
@@ -111,14 +64,18 @@ export function determineStartingSignInSecondFactor(secondFactors: SignInFactor[
     return phoneCodeFactor;
   }
 
-  return secondFactors[0];
+  return secondFactors.find(f => f.strategy !== 'passkey') ?? secondFactors[0];
 }
 
 const resetPasswordStrategies: SignInStrategy[] = ['reset_password_phone_code', 'reset_password_email_code'];
 export const isResetPasswordStrategy = (strategy: SignInStrategy | string | null | undefined) =>
   !!strategy && resetPasswordStrategies.includes(strategy as SignInStrategy);
 
-const isEmail = (str: string) => /^\S+@\S+\.\S+$/.test(str);
+/** Whether the sign-in's first factor was a verified password reset. */
+export const isResettingPassword = (resource: SignInResource) =>
+  isResetPasswordStrategy(resource.firstFactorVerification?.strategy) &&
+  resource.firstFactorVerification?.status === 'verified';
+
 export function getSignUpAttributeFromIdentifier(identifier: FormControlState<'identifier'>) {
   if (identifier.type === 'tel') {
     return 'phoneNumber';

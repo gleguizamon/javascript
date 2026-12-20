@@ -10,6 +10,7 @@ import { useCardState, withCardStateProvider } from '@/ui/elements/contexts';
 import { Header } from '@/ui/elements/Header';
 import { ProfileCard } from '@/ui/elements/ProfileCard';
 import { Tab, TabPanel, TabPanels, Tabs, TabsList } from '@/ui/elements/Tabs';
+import { membershipRequestsEnabled } from '@/ui/utils/membershipRequests';
 
 import { NotificationCountBadge, useProtect } from '../../common';
 import { useEnvironment } from '../../contexts';
@@ -30,13 +31,13 @@ export const OrganizationMembers = withCardStateProvider(() => {
   const { hasRoleSetMigration } = useFetchRoles();
   const canManageMemberships = useProtect({ permission: 'org:sys_memberships:manage' });
   const canReadMemberships = useProtect({ permission: 'org:sys_memberships:read' });
-  const isDomainsEnabled = organizationSettings?.domains?.enabled && canManageMemberships;
+  const isMembershipRequestsEnabled = membershipRequestsEnabled(organizationSettings) && canManageMemberships;
 
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
 
   const { membershipRequests, memberships, invitations, organization } = useOrganization({
-    membershipRequests: isDomainsEnabled || undefined,
+    membershipRequests: isMembershipRequestsEnabled || undefined,
     invitations: canManageMemberships || undefined,
     memberships: canReadMemberships
       ? {
@@ -55,6 +56,7 @@ export const OrganizationMembers = withCardStateProvider(() => {
       <Col
         elementDescriptor={descriptors.page}
         gap={2}
+        sx={{ isolation: 'isolate' }}
       >
         <Col
           elementDescriptor={descriptors.profilePage}
@@ -105,7 +107,7 @@ export const OrganizationMembers = withCardStateProvider(() => {
                     )}
                   </Tab>
                 )}
-                {canManageMemberships && isDomainsEnabled && (
+                {canManageMemberships && isMembershipRequestsEnabled && (
                   <Tab
                     localizationKey={localizationKeys('organizationProfile.membersPage.start.headerTitle__requests')}
                   >
@@ -170,7 +172,7 @@ export const OrganizationMembers = withCardStateProvider(() => {
                     <OrganizationMembersTabInvitations />
                   </TabPanel>
                 )}
-                {canManageMemberships && isDomainsEnabled && (
+                {canManageMemberships && isMembershipRequestsEnabled && (
                   <TabPanel sx={{ width: '100%' }}>
                     <OrganizationMembersTabRequests />
                   </TabPanel>
@@ -185,8 +187,7 @@ export const OrganizationMembers = withCardStateProvider(() => {
             sx={theme => ({
               position: 'absolute',
               bottom: 0,
-              left: 0,
-              right: 0,
+              insetInline: 0,
               backgroundColor: theme.colors.$colorBackground,
               borderTop: `1px solid ${theme.colors.$borderAlpha100}`,
               paddingInline: theme.space.$4,

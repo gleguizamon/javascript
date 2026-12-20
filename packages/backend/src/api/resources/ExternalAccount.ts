@@ -2,7 +2,7 @@ import type { ExternalAccountJSON } from './JSON';
 import { Verification } from './Verification';
 
 /**
- * The Backend `ExternalAccount` object is a model around an identification obtained by an external provider (e.g. a social provider such as Google).
+ * The Backend `ExternalAccount` object is a model around an identification obtained by an external provider (e.g., a social provider such as Google).
  *
  * External account must be verified, so that you can make sure they can be assigned to their rightful owners. The `ExternalAccount` object holds all necessary state around the verification process.
  */
@@ -32,7 +32,7 @@ export class ExternalAccount {
     readonly username: string | null,
     /** The phone number related to this specific external account. */
     readonly phoneNumber: string | null,
-    /** Metadata that can be read from the Frontend API and Backend API and can be set only from the [Backend API](https://clerk.com/docs/reference/backend-api). */
+    /** Metadata that can be read from the Frontend API and Backend API and can be set only from the [Backend API](https://clerk.com/docs/reference/backend-api){{ target: '_blank' }}. */
     readonly publicMetadata: Record<string, unknown> | null = {},
     /** A descriptive label to differentiate multiple external accounts of the same user for the same provider. */
     readonly label: string | null,

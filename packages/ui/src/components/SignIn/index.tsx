@@ -2,7 +2,7 @@ import { useClerk } from '@clerk/shared/react';
 import type { SignInModalProps, SignInProps } from '@clerk/shared/types';
 import React from 'react';
 
-import { SignInEmailLinkFlowComplete, SignUpEmailLinkFlowComplete } from '@/common/EmailLinkCompleteFlowCard';
+import { SignUpEmailLinkFlowComplete } from '@/common/EmailLinkCompleteFlowCard';
 import {
   SignInContext,
   SignUpContext,
@@ -20,9 +20,10 @@ import type { SignUpCtx } from '@/types';
 import { SignInFactorOneSolanaWalletsCard } from '@/ui/components/SignIn/SignInFactorOneSolanaWalletsCard';
 import { normalizeRoutingOptions } from '@/utils/normalizeRoutingOptions';
 
-import { buildSignInOAuthCallbackParams, buildSignUpOAuthCallbackParams } from './buildOAuthCallbackParams';
+import { buildCombinedFlowOAuthCallbackParams, buildSignInOAuthCallbackParams } from './buildOAuthCallbackParams';
 import {
   LazySignUpContinue,
+  LazySignUpEnterpriseConnections,
   LazySignUpProtectCheck,
   LazySignUpSSOCallback,
   LazySignUpStart,
@@ -34,6 +35,7 @@ import { ResetPassword } from './ResetPassword';
 import { ResetPasswordSuccess } from './ResetPasswordSuccess';
 import { SignInAccountSwitcher } from './SignInAccountSwitcher';
 import { SignInClientTrust } from './SignInClientTrust';
+import { SignInEmailLinkVerify } from './SignInEmailLinkVerify';
 import { SignInFactorOne } from './SignInFactorOne';
 import { SignInFactorTwo } from './SignInFactorTwo';
 import { SignInProtectCheck } from './SignInProtectCheck';
@@ -88,10 +90,7 @@ function SignInRoutes(): JSX.Element {
           <SignInFactorOneSolanaWalletsCard />
         </Route>
         <Route path='verify'>
-          <SignInEmailLinkFlowComplete
-            redirectUrlComplete={signInContext.afterSignInUrl}
-            redirectUrl='../factor-two'
-          />
+          <SignInEmailLinkVerify />
         </Route>
 
         {signInContext.isCombinedFlow && (
@@ -99,7 +98,7 @@ function SignInRoutes(): JSX.Element {
             {/* No canActivate guard — same resolution race as the sign-in
                 protect-check route above; the card owns its own routing. */}
             <Route path='protect-check'>
-              <LazySignUpProtectCheck />
+              <LazySignUpProtectCheck oauthCallbackParams={buildCombinedFlowOAuthCallbackParams(signUpContext)} />
             </Route>
             <Route
               path='verify-email-address'
@@ -114,11 +113,13 @@ function SignInRoutes(): JSX.Element {
               <LazySignUpVerifyPhone />
             </Route>
             <Route path='sso-callback'>
-              <LazySignUpSSOCallback {...buildSignUpOAuthCallbackParams(signUpContext)} />
+              <LazySignUpSSOCallback {...buildCombinedFlowOAuthCallbackParams(signUpContext)} />
             </Route>
             <Route path='verify'>
               <SignUpEmailLinkFlowComplete
                 redirectUrlComplete={signUpContext.afterSignUpUrl}
+                ssoCallbackUrl={signUpContext.ssoCallbackUrl}
+                oidcPrompt={signUpContext.oidcPrompt}
                 verifyEmailPath='../verify-email-address'
                 verifyPhonePath='../verify-phone-number'
                 continuePath='../continue'
@@ -129,7 +130,10 @@ function SignInRoutes(): JSX.Element {
                   protect-check route; the card owns its own routing. */}
               <Route path='protect-check'>
                 {/* Under `create/continue`, the continue index is `..`, not `../continue`. */}
-                <LazySignUpProtectCheck continuePath='..' />
+                <LazySignUpProtectCheck
+                  continuePath='..'
+                  startPath='../..'
+                />
               </Route>
               <Route
                 path='verify-email-address'
@@ -149,6 +153,9 @@ function SignInRoutes(): JSX.Element {
             </Route>
             <Route path='tasks'>
               <LazySessionTasks redirectUrlComplete={signInContext.afterSignUpUrl} />
+            </Route>
+            <Route path='enterprise-connections'>
+              <LazySignUpEnterpriseConnections />
             </Route>
             <Route index>
               <LazySignUpStart />
@@ -178,6 +185,7 @@ function SignInRoot() {
     componentName: 'SignUp',
     emailLinkRedirectUrl: signInContext.emailLinkRedirectUrl,
     ssoCallbackUrl: signInContext.ssoCallbackUrl,
+    oidcPrompt: signInContext.oidcPrompt,
     forceRedirectUrl: signInContext.signUpForceRedirectUrl,
     fallbackRedirectUrl: signInContext.signUpFallbackRedirectUrl,
     signInUrl: signInContext.signInUrl,

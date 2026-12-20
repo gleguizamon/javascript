@@ -1,6 +1,7 @@
 import type { EmailLinkErrorCodeStatus } from '../../error';
 import { CLERK_NETLIFY_CACHE_BUST_PARAM } from '../../netlifyCacheHandler';
 import { CLERK_SATELLITE_URL, CLERK_SUFFIXED_COOKIES, CLERK_SYNCED } from './constants';
+import { PASSWORD_CONFIRMATION_SESSION_ENDED_PARAM } from './passwordConfirmation';
 
 const _ClerkQueryParams = [
   '__clerk_status',
@@ -11,6 +12,7 @@ const _ClerkQueryParams = [
   '__clerk_handshake',
   '__clerk_handshake_nonce',
   '__clerk_help',
+  PASSWORD_CONFIRMATION_SESSION_ENDED_PARAM,
   CLERK_NETLIFY_CACHE_BUST_PARAM,
   CLERK_SYNCED,
   CLERK_SATELLITE_URL,
@@ -20,9 +22,16 @@ const _ClerkQueryParams = [
 type ClerkQueryParam = (typeof _ClerkQueryParams)[number];
 
 /**
- * Used for email link verification
+ * Possible values of `__clerk_status` returned from the email link verify
+ * endpoint. `transferable` belongs to the `signUpIfMissing` flow - the
+ * verification succeeded but the user does not exist, so a sign-up transfer is
+ * banked on the client that owns the sign-in and whichever tab shares that
+ * client performs it; see `EmailLinkUIStatus`.
  */
-export type VerifyTokenStatus = 'verified' | (typeof EmailLinkErrorCodeStatus)[keyof typeof EmailLinkErrorCodeStatus];
+export type VerifyTokenStatus =
+  | 'verified'
+  | 'transferable'
+  | (typeof EmailLinkErrorCodeStatus)[keyof typeof EmailLinkErrorCodeStatus];
 
 /**
  * Used for instance invitations and organization invitations

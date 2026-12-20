@@ -1,13 +1,13 @@
 'use client';
 
-import { Autocomplete } from '@clerk/headless/autocomplete';
+import { Autocomplete } from '@clerk/mosaic/primitives/autocomplete';
 import { useState } from 'react';
 
 import type { StoryMeta } from '@/lib/types';
 
 // Headless primitives ship no styles. This single demo renders the primitive raw —
-// unstyled — so it faithfully reflects what `@clerk/headless` provides: behavior, state,
-// positioning, keyboard navigation, and ARIA wiring via the `data-cl-*` attributes each
+// unstyled — so it faithfully reflects what the primitive provides: behavior, state,
+// positioning, keyboard navigation, and ARIA wiring via the `data-*` attributes each
 // part emits, with zero appearance. It is embedded once into the overview via `<Story>`
 // in the MDX (the one thing prose can't convey: that typing filters the list the consumer
 // supplies). There is no interactive knob canvas for headless primitives.
@@ -19,8 +19,9 @@ const FRUITS = ['Apple', 'Banana', 'Cherry', 'Date', 'Elderberry', 'Fig'];
 
 export const meta: StoryMeta = {
   group: 'Primitives',
+  status: 'stable',
   title: 'Autocomplete',
-  source: 'packages/headless/src/primitives/autocomplete/index.ts',
+  source: 'packages/mosaic/src/primitives/autocomplete/index.ts',
 };
 
 export function Default() {
@@ -32,21 +33,22 @@ export function Default() {
       inputValue={inputValue}
       onInputValueChange={setInputValue}
     >
-      <Autocomplete.Input placeholder='Search fruits…' />
+      <Autocomplete.Input
+        aria-label='Search fruits'
+        placeholder='Search fruits…'
+      />
       <Autocomplete.Portal>
         <Autocomplete.Positioner>
           <Autocomplete.Popup>
-            <Autocomplete.List>
-              {filtered.map(fruit => (
-                <Autocomplete.Option
-                  key={fruit}
-                  value={fruit}
-                  label={fruit}
-                >
-                  {fruit}
-                </Autocomplete.Option>
-              ))}
-            </Autocomplete.List>
+            {filtered.map(fruit => (
+              <Autocomplete.Option
+                key={fruit}
+                value={fruit}
+                label={fruit}
+              >
+                {fruit}
+              </Autocomplete.Option>
+            ))}
           </Autocomplete.Popup>
         </Autocomplete.Positioner>
       </Autocomplete.Portal>

@@ -1,0 +1,54 @@
+import * as BadgeStories from './badge.stories';
+
+# Badge
+
+## Playground
+
+<Preview
+  name='Primary'
+  storyModule={BadgeStories}
+/>
+
+## Props
+
+<PropTable
+  meta={BadgeStories.meta}
+  extra={[{ name: 'render', type: '(props) => ReactNode' }]}
+/>
+
+## Usage
+
+<Usage
+  component='Badge'
+  module='@clerk/mosaic/components/badge'
+>
+  Badge Label
+</Usage>
+
+---
+
+## Examples
+
+### Colors
+
+<Story
+  name='Colors'
+  storyModule={BadgeStories}
+/>
+
+### With an icon
+
+<Story
+  name='WithIcon'
+  storyModule={BadgeStories}
+/>
+
+### Theming
+
+The padding is derived from the theme's tokens, not fixed, so the icon sits as far from the side as
+from the top, even when a theme enlarges the label.
+
+<Story
+  name='Theming'
+  storyModule={BadgeStories}
+/>

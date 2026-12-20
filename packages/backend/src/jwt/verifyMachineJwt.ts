@@ -9,15 +9,34 @@ import {
 } from '../errors';
 import type { MachineTokenReturnType } from '../jwt/types';
 import { verifyJwt } from '../jwt/verifyJwt';
+import { JWT_CATEGORY_M2M_TOKEN } from '../tokens/jwtCategories';
 import type { LoadClerkJWKFromRemoteOptions } from '../tokens/keys';
-import { loadClerkJwkFromPem, loadClerkJWKFromRemote } from '../tokens/keys';
-import { JWT_CATEGORY_M2M_TOKEN, OAUTH_ACCESS_TOKEN_TYPES } from '../tokens/machine';
+import { loadVerificationKey } from '../tokens/keys';
+import { OAUTH_ACCESS_TOKEN_TYPES } from '../tokens/machine';
 import { TokenType } from '../tokens/tokenTypes';
+import { assertOAuthAudienceClaim } from './assertions';
 
 export type JwtMachineVerifyOptions = Pick<LoadClerkJWKFromRemoteOptions, 'secretKey' | 'apiUrl' | 'skipJwksCache'> & {
-  jwtKey?: string;
+  audience?: string | string[];
+  jwtKey?: string | string[];
   clockSkewInMs?: number;
 };
+
+export function getOAuthAudienceVerificationError(
+  aud: unknown,
+  audience?: string | string[],
+): MachineTokenVerificationError | undefined {
+  try {
+    assertOAuthAudienceClaim(aud, audience);
+  } catch (error) {
+    return new MachineTokenVerificationError({
+      code: MachineTokenVerificationErrorCode.TokenVerificationFailed,
+      message: (error as Error).message,
+    });
+  }
+
+  return undefined;
+}
 
 /**
  * Resolves the signing key and verifies a machine JWT's signature and claims.
@@ -31,30 +50,27 @@ export type JwtMachineVerifyOptions = Pick<LoadClerkJWKFromRemoteOptions, 'secre
  */
 async function resolveKeyAndVerifyJwt(
   token: string,
-  kid: string,
+  { kid }: Jwt['header'],
   options: JwtMachineVerifyOptions,
   headerType?: string[],
 ): Promise<{ payload: JwtPayload } | { error: MachineTokenVerificationError }> {
-  try {
-    let key: JsonWebKey;
+  if (!options.jwtKey && !options.secretKey) {
+    return {
+      error: new MachineTokenVerificationError({
+        action: TokenVerificationErrorAction.SetClerkJWTKey,
+        message: 'Failed to resolve JWK during verification.',
+        code: MachineTokenVerificationErrorCode.TokenVerificationFailed,
+      }),
+    };
+  }
 
-    if (options.jwtKey) {
-      key = loadClerkJwkFromPem({ kid, pem: options.jwtKey });
-    } else if (options.secretKey) {
-      key = await loadClerkJWKFromRemote({ ...options, kid });
-    } else {
-      return {
-        error: new MachineTokenVerificationError({
-          action: TokenVerificationErrorAction.SetClerkJWTKey,
-          message: 'Failed to resolve JWK during verification.',
-          code: MachineTokenVerificationErrorCode.TokenVerificationFailed,
-        }),
-      };
-    }
+  try {
+    const key = await loadVerificationKey({ ...options, kid, pem: options.jwtKey });
 
     const { data: payload, errors: verifyErrors } = await verifyJwt(token, {
-      ...options,
       key,
+      audience: options.audience,
+      clockSkewInMs: options.clockSkewInMs,
       ...(headerType ? { headerType } : {}),
     });
 
@@ -103,7 +119,7 @@ export async function verifyM2MJwt(
     };
   }
 
-  const result = await resolveKeyAndVerifyJwt(token, decoded.header.kid, options);
+  const result = await resolveKeyAndVerifyJwt(token, decoded.header, options);
 
   if ('error' in result) {
     return { data: undefined, tokenType: TokenType.M2MToken, errors: [result.error] };
@@ -124,10 +140,20 @@ export async function verifyOAuthJwt(
   decoded: Jwt,
   options: JwtMachineVerifyOptions,
 ): Promise<MachineTokenReturnType<IdPOAuthAccessToken, MachineTokenVerificationError>> {
-  const result = await resolveKeyAndVerifyJwt(token, decoded.header.kid, options, OAUTH_ACCESS_TOKEN_TYPES);
+  const { audience, ...jwtOptions } = options;
+  const result = await resolveKeyAndVerifyJwt(token, decoded.header, jwtOptions, OAUTH_ACCESS_TOKEN_TYPES);
 
   if ('error' in result) {
     return { data: undefined, tokenType: TokenType.OAuthToken, errors: [result.error] };
+  }
+
+  const audienceError = getOAuthAudienceVerificationError(result.payload.aud, audience);
+  if (audienceError) {
+    return {
+      data: undefined,
+      tokenType: TokenType.OAuthToken,
+      errors: [audienceError],
+    };
   }
 
   return {

@@ -1,0 +1,107 @@
+'use client';
+
+import type { ReactElement } from 'react';
+import { useMemo } from 'react';
+
+import { CardContext } from '../../components/card';
+import { useCreateOrganizationFlow } from '../create-organization/create-organization';
+import type { CreateOrganizationReadyModel } from '../create-organization/create-organization.controller';
+import { CreateOrganizationSteps } from '../create-organization/create-organization.view';
+import type { OrganizationListReadyController } from './organization-list.controller';
+import { useOrganizationListController, useOrganizationListScreenController } from './organization-list.controller';
+import { useOrganizationListModel } from './organization-list.model';
+import { OrganizationListSkeleton } from './organization-list.skeleton';
+import type { OrganizationListProps } from './organization-list.types';
+import { OrganizationListView } from './organization-list.view';
+
+/**
+ * A card listing the accounts the signed-in user can continue as: their personal account, the
+ * Organizations they belong to, and the Organizations they're invited to or can request to join.
+ * Selecting one makes it active. Where the user can create Organizations, a button opens the
+ * create-organization flow in place of the list. It renders `fallback` until Clerk loads, and
+ * nothing at all when nobody is signed in.
+ *
+ * @example
+ * ```tsx
+ * <OrganizationList />
+ * ```
+ *
+ * @example
+ * `afterSelectOrganizationUrl` and `afterSelectPersonalUrl` are where selecting lands, and take a
+ * `:param` template, a plain path, or a function. `hidePersonal` leaves the personal account out.
+ * ```tsx
+ * <OrganizationList
+ *   hidePersonal
+ *   afterSelectOrganizationUrl='/orgs/:slug'
+ *   afterCreateOrganizationUrl='/orgs/:slug'
+ * />
+ * ```
+ */
+export function OrganizationList({ fallback, elevation, ...options }: OrganizationListProps = {}): ReactElement | null {
+  const model = useOrganizationListModel(options);
+  const controller = useOrganizationListController(model);
+  const cardDefaults = useMemo(() => ({ elevation }), [elevation]);
+
+  if (controller.status === 'loading') {
+    return <>{fallback}</>;
+  }
+
+  if (controller.status === 'hidden') {
+    return null;
+  }
+
+  return (
+    <CardContext.Provider value={cardDefaults}>
+      {controller.organizationsLoading ? (
+        <OrganizationListSkeleton
+          hidePersonal={controller.hidePersonal}
+          applicationName={controller.applicationName}
+          renderBranding={controller.renderBranding}
+        />
+      ) : (
+        <ConnectedOrganizationList controller={controller} />
+      )}
+    </CardContext.Provider>
+  );
+}
+
+function ConnectedOrganizationList({ controller }: { controller: OrganizationListReadyController }) {
+  const screen = useOrganizationListScreenController(controller);
+  const { createOrganization } = controller;
+
+  return (
+    <OrganizationListView
+      {...controller}
+      creating={screen.creating}
+      createSteps={
+        createOrganization ? (
+          <OrganizationListCreateSteps
+            model={{
+              ...createOrganization,
+              onComplete: organizationId => createOrganization.onComplete(organizationId).finally(screen.onCreated),
+            }}
+            onCancel={screen.onCancelCreate}
+          />
+        ) : undefined
+      }
+      onCreateOrganization={screen.onCreateOrganization}
+    />
+  );
+}
+
+function OrganizationListCreateSteps({
+  model,
+  onCancel,
+}: {
+  model: CreateOrganizationReadyModel;
+  onCancel?: () => void;
+}) {
+  const steps = useCreateOrganizationFlow(model);
+
+  return (
+    <CreateOrganizationSteps
+      {...steps}
+      onCancel={onCancel}
+    />
+  );
+}

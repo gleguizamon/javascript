@@ -4,6 +4,7 @@ import { forwardRef } from 'react';
 import { OrganizationPreview } from '@/ui/elements/OrganizationPreview';
 import { PersonalWorkspacePreview } from '@/ui/elements/PersonalWorkspacePreview';
 import { withAvatarShimmer } from '@/ui/elements/withAvatarShimmer';
+import { membershipRequestsEnabled } from '@/ui/utils/membershipRequests';
 
 import { NotificationCountBadge, useProtect } from '../../common';
 import { useEnvironment, useOrganizationSwitcherContext } from '../../contexts';
@@ -41,7 +42,7 @@ export const OrganizationSwitcherTrigger = withAvatarShimmer(
         focusRing={false}
         sx={[
           t => ({
-            padding: `${t.space.$1} ${t.space.$2}`,
+            padding: `${t.space.$1} ${t.space.$2} ${t.space.$1} ${t.space.$1}`,
             position: 'relative',
             '&[aria-expanded="true"]': {
               backgroundColor: 'var(--alpha)',
@@ -62,6 +63,7 @@ export const OrganizationSwitcherTrigger = withAvatarShimmer(
             gap={3}
             size='xs'
             organization={organization}
+            avatarSx={t => ({ borderRadius: t.radii.$sm })}
             sx={{ maxWidth: '30ch' }}
           />
         )}
@@ -102,9 +104,9 @@ const NotificationCountBadgeSwitcherTrigger = () => {
   const canAcceptRequests = useProtect({
     permission: 'org:sys_memberships:manage',
   });
-  const isDomainsEnabled = organizationSettings?.domains?.enabled;
+  const isMembershipRequestsEnabled = membershipRequestsEnabled(organizationSettings);
   const { membershipRequests } = useOrganization({
-    membershipRequests: (isDomainsEnabled && canAcceptRequests) || undefined,
+    membershipRequests: (isMembershipRequestsEnabled && canAcceptRequests) || undefined,
   });
 
   const notificationCount =

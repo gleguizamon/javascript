@@ -115,6 +115,7 @@ export const AuthErrorReason = {
   SessionTokenIATBeforeClientUAT: 'session-token-iat-before-client-uat',
   SessionTokenNBF: 'session-token-nbf',
   SessionTokenIatInTheFuture: 'session-token-iat-in-the-future',
+  SessionTokenKidMismatch: 'session-token-kid-mismatch',
   SessionTokenWithoutClientUAT: 'session-token-but-no-client-uat',
   ActiveOrganizationMismatch: 'active-organization-mismatch',
   TokenTypeMismatch: 'token-type-mismatch',
@@ -291,6 +292,8 @@ type BootstrapSignedOutParams = {
  * `isSatellite` / `domain` / `proxyUrl` are carried through so that cross-origin
  * satellite redirects produced by `createRedirect` include the `__clerk_status=needs-sync`
  * marker required for the return-trip handshake.
+ *
+ * @deprecated No longer used by `@clerk/nextjs`; kept for older published SDK versions. Will be removed in the next major version.
  */
 export function createBootstrapSignedOutState({
   signInUrl = '',

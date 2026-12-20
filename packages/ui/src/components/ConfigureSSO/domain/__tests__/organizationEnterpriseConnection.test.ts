@@ -1,6 +1,7 @@
 import type {
   EmailAddressResource,
   EnterpriseConnectionResource,
+  EnterpriseOAuthConfigResource,
   OrganizationDomainResource,
   SamlAccountConnectionResource,
   UserResource,
@@ -8,10 +9,13 @@ import type {
 import { describe, expect, it } from 'vitest';
 
 import {
-  areAllOrganizationDomainsVerified,
+  areConnectionDomainsReady,
   connectionBackingEmail,
+  defaultConnectionDomains,
+  domainsClaimedByOtherConnections,
   isEnterpriseConnectionConfigured,
   organizationEnterpriseConnection,
+  sortEnterpriseConnections,
 } from '../organizationEnterpriseConnection';
 
 const makeSamlConnection = (overrides: Partial<SamlAccountConnectionResource> = {}): SamlAccountConnectionResource =>
@@ -23,6 +27,14 @@ const makeSamlConnection = (overrides: Partial<SamlAccountConnectionResource> = 
     idpMetadataUrl: '',
     ...overrides,
   }) as SamlAccountConnectionResource;
+
+const makeOauthConfig = (overrides: Partial<EnterpriseOAuthConfigResource> = {}): EnterpriseOAuthConfigResource =>
+  ({
+    id: 'oauth_1',
+    name: 'oidc',
+    clientId: '',
+    ...overrides,
+  }) as EnterpriseOAuthConfigResource;
 
 const makeConnection = (overrides: Partial<EnterpriseConnectionResource> = {}): EnterpriseConnectionResource =>
   ({
@@ -48,6 +60,14 @@ const fullyConfiguredSaml = makeSamlConnection({
   idpCertificate: 'CERT',
   idpMetadataUrl: 'https://idp.example.com/metadata',
 });
+
+const configuredOidc = makeOauthConfig({
+  clientId: 'client_abc',
+  discoveryUrl: 'https://idp.example.com/.well-known/openid-configuration',
+});
+
+const makeOidcConnection = (overrides: Partial<EnterpriseConnectionResource> = {}): EnterpriseConnectionResource =>
+  makeConnection({ provider: 'oauth_custom_acme', samlConnection: null, oauthConfig: configuredOidc, ...overrides });
 
 // Builds the entity with sensible defaults; each test overrides what it cares
 // about.
@@ -78,6 +98,11 @@ describe('organizationEnterpriseConnection', () => {
     });
     it('connection → its provider', () => {
       expect(derive({ connection: makeConnection({ provider: 'saml_custom' }) }).provider).toBe('saml_custom');
+    });
+    it('carries a custom OIDC key verbatim', () => {
+      expect(derive({ connection: makeConnection({ provider: 'oauth_custom_clerk_dev' }) }).provider).toBe(
+        'oauth_custom_clerk_dev',
+      );
     });
   });
 
@@ -120,6 +145,36 @@ describe('organizationEnterpriseConnection', () => {
             samlConnection: makeSamlConnection({ idpSsoUrl: 'https://idp.example.com/sso' }),
           }),
         }).hasMinimumConfiguration,
+      ).toBe(false);
+    });
+    it('oidc client id and discovery URL present → true', () => {
+      expect(derive({ connection: makeOidcConnection() }).hasMinimumConfiguration).toBe(true);
+    });
+    it('oidc client id without endpoints → false', () => {
+      expect(
+        derive({ connection: makeOidcConnection({ oauthConfig: makeOauthConfig({ clientId: 'client_abc' }) }) })
+          .hasMinimumConfiguration,
+      ).toBe(false);
+    });
+    it('oidc client id with manual authorization and token URLs → true', () => {
+      expect(
+        derive({
+          connection: makeOidcConnection({
+            oauthConfig: makeOauthConfig({
+              clientId: 'client_abc',
+              authUrl: 'https://idp.example.com/authorize',
+              tokenUrl: 'https://idp.example.com/token',
+            }),
+          }),
+        }).hasMinimumConfiguration,
+      ).toBe(true);
+    });
+    it('oidc without oauth config → false', () => {
+      expect(derive({ connection: makeOidcConnection({ oauthConfig: null }) }).hasMinimumConfiguration).toBe(false);
+    });
+    it('oidc with empty client id → false', () => {
+      expect(
+        derive({ connection: makeOidcConnection({ oauthConfig: makeOauthConfig() }) }).hasMinimumConfiguration,
       ).toBe(false);
     });
   });
@@ -197,6 +252,17 @@ describe('organizationEnterpriseConnection', () => {
         }).status,
       ).toBe('active');
     });
+    it('oidc configured + successfully tested + not active → inactive', () => {
+      expect(
+        derive({
+          connection: makeOidcConnection({ active: false }),
+          hasSuccessfulTestRun: true,
+        }).status,
+      ).toBe('inactive');
+    });
+    it('active oidc connection → active', () => {
+      expect(derive({ connection: makeOidcConnection({ active: true }) }).status).toBe('active');
+    });
   });
 
   it('is pure: identical inputs produce a deep-equal entity', () => {
@@ -247,40 +313,131 @@ describe('isEnterpriseConnectionConfigured', () => {
   it('idpSsoUrl + idpEntityId present → true', () => {
     expect(isEnterpriseConnectionConfigured(makeConnection({ samlConnection: fullyConfiguredSaml }))).toBe(true);
   });
+  it('oidc with no oauth config → false', () => {
+    expect(isEnterpriseConnectionConfigured(makeOidcConnection({ oauthConfig: null }))).toBe(false);
+  });
+  it('oidc with empty client id → false', () => {
+    expect(isEnterpriseConnectionConfigured(makeOidcConnection({ oauthConfig: makeOauthConfig() }))).toBe(false);
+  });
+  it('oidc with client id and discovery URL present → true', () => {
+    expect(isEnterpriseConnectionConfigured(makeOidcConnection())).toBe(true);
+  });
+  it('oidc with client id but no endpoints → false', () => {
+    expect(
+      isEnterpriseConnectionConfigured(
+        makeOidcConnection({ oauthConfig: makeOauthConfig({ clientId: 'client_abc' }) }),
+      ),
+    ).toBe(false);
+  });
+  it('oidc with client id and manual authorization and token URLs → true', () => {
+    expect(
+      isEnterpriseConnectionConfigured(
+        makeOidcConnection({
+          oauthConfig: makeOauthConfig({
+            clientId: 'client_abc',
+            authUrl: 'https://idp.example.com/authorize',
+            tokenUrl: 'https://idp.example.com/token',
+          }),
+        }),
+      ),
+    ).toBe(true);
+  });
+  it('branches on provider: an oidc connection is not satisfied by saml fields', () => {
+    expect(
+      isEnterpriseConnectionConfigured(
+        makeOidcConnection({ oauthConfig: makeOauthConfig(), samlConnection: fullyConfiguredSaml }),
+      ),
+    ).toBe(false);
+  });
+  it('branches on provider: a saml connection is not satisfied by oauth fields', () => {
+    expect(
+      isEnterpriseConnectionConfigured(
+        makeConnection({ provider: 'saml_okta', samlConnection: null, oauthConfig: configuredOidc }),
+      ),
+    ).toBe(false);
+  });
   it('matches the derived `hasMinimumConfiguration` field', () => {
     const connection = makeConnection({ samlConnection: fullyConfiguredSaml });
     expect(isEnterpriseConnectionConfigured(connection)).toBe(derive({ connection }).hasMinimumConfiguration);
   });
+  it('matches the derived `hasMinimumConfiguration` field for oidc', () => {
+    const connection = makeOidcConnection();
+    expect(isEnterpriseConnectionConfigured(connection)).toBe(derive({ connection }).hasMinimumConfiguration);
+  });
 });
 
-describe('areAllOrganizationDomainsVerified', () => {
-  const makeDomain = (status: 'verified' | 'unverified' | null): OrganizationDomainResource =>
-    ({
-      id: `dmn_${status}`,
-      name: 'acme.com',
-      ownershipVerification: status ? { status } : null,
-    }) as OrganizationDomainResource;
+const makeDomain = (name: string, status: 'verified' | 'unverified' | null): OrganizationDomainResource =>
+  ({
+    id: `dmn_${name}`,
+    name,
+    ownershipVerification: status ? { status } : null,
+  }) as OrganizationDomainResource;
 
-  it('undefined domains → false', () => {
-    expect(areAllOrganizationDomainsVerified(undefined)).toBe(false);
+describe('domainsClaimedByOtherConnections', () => {
+  const connection = (id: string, name: string, domains: string[]) =>
+    ({ id, name, domains }) as unknown as EnterpriseConnectionResource;
+
+  it('maps each domain of every other connection to that connection name', () => {
+    const claimed = domainsClaimedByOtherConnections(
+      [connection('ent_1', 'Okta', ['acme.com']), connection('ent_2', 'Google', ['example.com', 'other.com'])],
+      'ent_1',
+    );
+
+    expect(claimed.get('acme.com')).toBeUndefined();
+    expect(claimed.get('example.com')).toBe('Google');
+    expect(claimed.get('other.com')).toBe('Google');
   });
-  it('null domains → false', () => {
-    expect(areAllOrganizationDomainsVerified(null)).toBe(false);
+
+  it('treats every connection as another one while the scope is new', () => {
+    const claimed = domainsClaimedByOtherConnections([connection('ent_1', 'Okta', ['acme.com'])], undefined);
+
+    expect(claimed.get('acme.com')).toBe('Okta');
   });
-  it('empty list → false', () => {
-    expect(areAllOrganizationDomainsVerified([])).toBe(false);
+});
+
+describe('defaultConnectionDomains', () => {
+  it('keeps verified domains no other connection claims', () => {
+    const domains = [
+      makeDomain('acme.com', 'verified'),
+      makeDomain('pending.com', 'unverified'),
+      makeDomain('taken.com', 'verified'),
+    ];
+
+    expect(defaultConnectionDomains(domains, new Map([['taken.com', 'Okta']]))).toEqual(['acme.com']);
   });
-  it('a single verified domain → true', () => {
-    expect(areAllOrganizationDomainsVerified([makeDomain('verified')])).toBe(true);
+
+  it('undefined domains → empty', () => {
+    expect(defaultConnectionDomains(undefined, new Map())).toEqual([]);
   });
-  it('every domain verified → true', () => {
-    expect(areAllOrganizationDomainsVerified([makeDomain('verified'), makeDomain('verified')])).toBe(true);
+});
+
+describe('areConnectionDomainsReady', () => {
+  it('no connection domains → false', () => {
+    expect(areConnectionDomainsReady([], [makeDomain('acme.com', 'verified')])).toBe(false);
   });
-  it('any unverified domain → false', () => {
-    expect(areAllOrganizationDomainsVerified([makeDomain('verified'), makeDomain('unverified')])).toBe(false);
+  it('every connection domain verified → true', () => {
+    expect(areConnectionDomainsReady(['acme.com'], [makeDomain('acme.com', 'verified')])).toBe(true);
   });
-  it('domain without ownership verification → false', () => {
-    expect(areAllOrganizationDomainsVerified([makeDomain(null)])).toBe(false);
+  it('a connection domain another connection claims → false', () => {
+    expect(
+      areConnectionDomainsReady(['acme.com'], [makeDomain('acme.com', 'verified')], new Map([['acme.com', 'Other']])),
+    ).toBe(false);
+  });
+  it('a connection domain still unverified → false', () => {
+    expect(
+      areConnectionDomainsReady(
+        ['acme.com', 'pending.com'],
+        [makeDomain('acme.com', 'verified'), makeDomain('pending.com', 'unverified')],
+      ),
+    ).toBe(false);
+  });
+  it('an unverified organization domain outside the connection does not block', () => {
+    expect(
+      areConnectionDomainsReady(['acme.com'], [makeDomain('acme.com', 'verified'), makeDomain('pending.com', null)]),
+    ).toBe(true);
+  });
+  it('a connection domain missing from the organization list counts as ready', () => {
+    expect(areConnectionDomainsReady(['legacy.com'], [])).toBe(true);
   });
 });
 
@@ -288,7 +445,7 @@ describe('connectionBackingEmail', () => {
   const email = (id: string, status: 'verified' | 'unverified'): EmailAddressResource =>
     ({ id, emailAddress: `${id}@acme.com`, verification: { status } }) as EmailAddressResource;
 
-  const makeUser = (overrides: Partial<UserResource>): UserResource => overrides as UserResource;
+  const makeUser = (overrides: Partial<UserResource>): UserResource => overrides;
 
   it('returns the primary email when one is present', () => {
     const primary = email('primary', 'verified');
@@ -313,5 +470,45 @@ describe('connectionBackingEmail', () => {
   it('returns undefined for a null or undefined user', () => {
     expect(connectionBackingEmail(null)).toBeUndefined();
     expect(connectionBackingEmail(undefined)).toBeUndefined();
+  });
+});
+
+describe('sortEnterpriseConnections', () => {
+  const at = (id: string, createdAt: Date | null) => makeConnection({ id, createdAt });
+
+  it('orders by createdAt ascending regardless of the input order', () => {
+    const older = at('enc_b', new Date('2024-01-01T00:00:00Z'));
+    const newer = at('enc_a', new Date('2024-06-01T00:00:00Z'));
+
+    expect(sortEnterpriseConnections([newer, older]).map(c => c.id)).toEqual(['enc_b', 'enc_a']);
+  });
+
+  it('puts connections without a createdAt last', () => {
+    const dated = at('enc_b', new Date('2024-01-01T00:00:00Z'));
+    const undated = at('enc_a', null);
+
+    expect(sortEnterpriseConnections([undated, dated]).map(c => c.id)).toEqual(['enc_b', 'enc_a']);
+  });
+
+  it('breaks createdAt ties by id', () => {
+    const sameInstant = new Date('2024-01-01T00:00:00Z');
+    const connections = [at('enc_c', sameInstant), at('enc_a', sameInstant), at('enc_b', sameInstant)];
+
+    expect(sortEnterpriseConnections(connections).map(c => c.id)).toEqual(['enc_a', 'enc_b', 'enc_c']);
+  });
+
+  it('breaks ties by id among connections without a createdAt', () => {
+    expect(sortEnterpriseConnections([at('enc_z', null), at('enc_a', null)]).map(c => c.id)).toEqual([
+      'enc_a',
+      'enc_z',
+    ]);
+  });
+
+  it('does not mutate the input array', () => {
+    const connections = [at('enc_b', new Date('2024-06-01T00:00:00Z')), at('enc_a', new Date('2024-01-01T00:00:00Z'))];
+
+    sortEnterpriseConnections(connections);
+
+    expect(connections.map(c => c.id)).toEqual(['enc_b', 'enc_a']);
   });
 });

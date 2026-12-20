@@ -128,8 +128,14 @@ export const RedirectToSignIn = withClerk(({ clerk, ...props }: WithClerkProp<Re
   const { client, session } = clerk;
 
   const hasSignedInSessions = (client.signedInSessions?.length ?? 0) > 0;
+  const hasRedirected = React.useRef(false);
 
   React.useEffect(() => {
+    if (hasRedirected.current) {
+      return;
+    }
+    hasRedirected.current = true;
+
     if (session === null && hasSignedInSessions) {
       void clerk.redirectToAfterSignOut();
     } else {
@@ -141,7 +147,14 @@ export const RedirectToSignIn = withClerk(({ clerk, ...props }: WithClerkProp<Re
 }, 'RedirectToSignIn');
 
 export const RedirectToSignUp = withClerk(({ clerk, ...props }: WithClerkProp<RedirectToSignUpProps>) => {
+  const hasRedirected = React.useRef(false);
+
   React.useEffect(() => {
+    if (hasRedirected.current) {
+      return;
+    }
+    hasRedirected.current = true;
+
     void clerk.redirectToSignUp(props);
   }, []);
 
@@ -158,7 +171,7 @@ export const RedirectToTasks = withClerk(({ clerk, ...props }: WithClerkProp<Red
 
 /**
  * @function
- * @deprecated Use [`redirectToUserProfile()`](https://clerk.com/docs/reference/objects/clerk#redirect-to-user-profile) instead.
+ * @deprecated Use [`redirectToUserProfile()`](https://clerk.com/docs/reference/objects/clerk#redirecttouserprofile) instead.
  */
 export const RedirectToUserProfile = withClerk(({ clerk }) => {
   React.useEffect(() => {
@@ -171,7 +184,7 @@ export const RedirectToUserProfile = withClerk(({ clerk }) => {
 
 /**
  * @function
- * @deprecated Use [`redirectToOrganizationProfile()`](https://clerk.com/docs/reference/objects/clerk#redirect-to-organization-profile) instead.
+ * @deprecated Use [`redirectToOrganizationProfile()`](https://clerk.com/docs/reference/objects/clerk#redirecttoorganizationprofile) instead.
  */
 export const RedirectToOrganizationProfile = withClerk(({ clerk }) => {
   React.useEffect(() => {
@@ -184,7 +197,7 @@ export const RedirectToOrganizationProfile = withClerk(({ clerk }) => {
 
 /**
  * @function
- * @deprecated Use [`redirectToCreateOrganization()`](https://clerk.com/docs/reference/objects/clerk#redirect-to-create-organization) instead.
+ * @deprecated Use [`redirectToCreateOrganization()`](https://clerk.com/docs/reference/objects/clerk#redirecttocreateorganization) instead.
  */
 export const RedirectToCreateOrganization = withClerk(({ clerk }) => {
   React.useEffect(() => {
@@ -198,7 +211,7 @@ export const RedirectToCreateOrganization = withClerk(({ clerk }) => {
 export const AuthenticateWithRedirectCallback = withClerk(
   ({ clerk, ...handleRedirectCallbackParams }: WithClerkProp<HandleOAuthCallbackParams>) => {
     React.useEffect(() => {
-      void clerk.handleRedirectCallback(handleRedirectCallbackParams);
+      clerk.handleRedirectCallback(handleRedirectCallbackParams).catch(() => {});
     }, []);
 
     return null;

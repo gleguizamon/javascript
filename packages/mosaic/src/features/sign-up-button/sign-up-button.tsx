@@ -1,0 +1,76 @@
+'use client';
+
+import type { ReactElement } from 'react';
+
+import type { SignUpButtonReadyModel } from './sign-up-button.controller';
+import { useSignUpButtonController } from './sign-up-button.controller';
+import { useSignUpButtonModel } from './sign-up-button.model';
+import type { SignUpButtonProps } from './sign-up-button.types';
+import type { SignUpButtonElementProps } from './sign-up-button.view';
+import { SignUpButtonView } from './sign-up-button.view';
+
+/**
+ * A headless button that starts sign-up. It ships no styles: it renders a plain `<button>` labeled
+ * "Sign up", `children` replaces the label, and `render` swaps the element for your own. Your
+ * `onClick` runs after sign-up starts, so it can't cancel it. It navigates to the sign-up page, or
+ * opens sign-up in a modal when `mode` is `'modal'`. It renders whether or not someone is signed in,
+ * and shows `fallback` until Clerk loads.
+ *
+ * @example
+ * ```tsx
+ * import { SignUpButton } from '@clerk/nextjs/preview';
+ *
+ * <SignUpButton />
+ * ```
+ *
+ * @example
+ * `render` takes the element to render, with the button's props merged into it.
+ * ```tsx
+ * <SignUpButton mode='modal' render={<MyButton />}>Create an account</SignUpButton>
+ * ```
+ */
+export function SignUpButton({
+  fallback,
+  mode,
+  forceRedirectUrl,
+  fallbackRedirectUrl,
+  signInForceRedirectUrl,
+  signInFallbackRedirectUrl,
+  initialValues,
+  unsafeMetadata,
+  oauthFlow,
+  ...props
+}: SignUpButtonProps = {}): ReactElement {
+  const model = useSignUpButtonModel({
+    mode,
+    forceRedirectUrl,
+    fallbackRedirectUrl,
+    signInForceRedirectUrl,
+    signInFallbackRedirectUrl,
+    initialValues,
+    unsafeMetadata,
+    oauthFlow,
+  });
+
+  if (model.status === 'loading') {
+    return <>{fallback}</>;
+  }
+
+  return (
+    <ReadySignUpButton
+      {...props}
+      model={model}
+    />
+  );
+}
+
+function ReadySignUpButton({ model, ...props }: SignUpButtonElementProps & { model: SignUpButtonReadyModel }) {
+  const controller = useSignUpButtonController(model);
+
+  return (
+    <SignUpButtonView
+      {...props}
+      {...controller}
+    />
+  );
+}

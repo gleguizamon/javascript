@@ -15,6 +15,7 @@ export type FieldId =
   | 'identifier'
   | 'username'
   | 'code'
+  | 'userCode'
   | 'role'
   | 'deleteConfirmation'
   | 'deleteOrganizationConfirmation'
@@ -31,8 +32,20 @@ export type FieldId =
   | 'idpMetadata'
   | 'idpMetadataUrl'
   | 'idpSsoUrl'
+  | 'discoveryUrl'
+  | 'authUrl'
+  | 'tokenUrl'
+  | 'userInfoUrl'
+  | 'clientId'
+  | 'clientSecret'
+  | 'redirectUri'
   | 'acsUrl'
   | 'spEntityId'
+  | 'syncUserAttributes'
+  | 'allowAdditionalIdentifiers'
+  | 'allowSubdomains'
+  | 'allowIdpInitiated'
+  | 'forceAuthn'
   | 'web3WalletName'
   | 'domain';
 export type ProfileSectionId =
@@ -55,6 +68,7 @@ export type ProfileSectionId =
   | 'subscriptionsList'
   | 'paymentMethods'
   | 'sso'
+  | 'directorySync'
   | 'ssoStatus'
   | 'enableSso'
   | 'ssoDomain'
@@ -63,6 +77,13 @@ export type ProfileSectionId =
   | 'resetSso'
   | 'testSsoUrl'
   | 'testResults'
+  | 'ssoConnectionName'
+  | 'ssoConnectionDomains'
+  | 'ssoConnectionServiceProvider'
+  | 'ssoConnectionIdentityProvider'
+  | 'ssoConnectionSettings'
+  | 'ssoConnectionDangerZone'
+  | 'ssoBypass'
   | 'accountCredits';
 export type ProfilePageId =
   | 'account'
@@ -87,7 +108,8 @@ export type CardActionId =
   | 'signIn'
   | 'usePasskey'
   | 'waitlist'
-  | 'signOut';
+  | 'signOut'
+  | 'ssoBypass';
 
 export type MenuId = 'invitation' | 'member' | ProfileSectionId;
 export type SelectId = 'countryCode' | 'role' | 'paymentMethod' | 'apiKeyExpiration';

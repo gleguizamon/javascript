@@ -1,0 +1,67 @@
+'use client';
+
+import type { ReactElement } from 'react';
+
+import type { SignInWithMetamaskButtonReadyModel } from './sign-in-with-metamask-button.controller';
+import { useSignInWithMetamaskButtonController } from './sign-in-with-metamask-button.controller';
+import { useSignInWithMetamaskButtonModel } from './sign-in-with-metamask-button.model';
+import type { SignInWithMetamaskButtonProps } from './sign-in-with-metamask-button.types';
+import type { SignInWithMetamaskButtonElementProps } from './sign-in-with-metamask-button.view';
+import { SignInWithMetamaskButtonView } from './sign-in-with-metamask-button.view';
+
+/**
+ * A headless button that signs the user in with their MetaMask wallet. It ships no styles: it renders
+ * a plain `<button>` labeled "Sign in with MetaMask", `children` replaces the label, and `render`
+ * swaps the element for your own. Your `onClick` runs after sign-in starts, so it can't cancel
+ * it. The button is disabled while the wallet asks for a signature. It renders `fallback` until Clerk
+ * loads, and nothing at all when MetaMask isn't turned on as a sign-in option for your app.
+ *
+ * @example
+ * ```tsx
+ * import { SignInWithMetamaskButton } from '@clerk/nextjs/preview';
+ *
+ * <SignInWithMetamaskButton />
+ * ```
+ *
+ * @example
+ * `redirectUrl` is where the user lands after signing in.
+ * ```tsx
+ * <SignInWithMetamaskButton redirectUrl='/dashboard' render={<MyButton />} />
+ * ```
+ */
+export function SignInWithMetamaskButton({
+  fallback,
+  redirectUrl,
+  ...props
+}: SignInWithMetamaskButtonProps = {}): ReactElement | null {
+  const model = useSignInWithMetamaskButtonModel({ redirectUrl });
+
+  if (model.status === 'loading') {
+    return <>{fallback}</>;
+  }
+
+  if (model.status === 'hidden') {
+    return null;
+  }
+
+  return (
+    <ReadySignInWithMetamaskButton
+      {...props}
+      model={model}
+    />
+  );
+}
+
+function ReadySignInWithMetamaskButton({
+  model,
+  ...props
+}: SignInWithMetamaskButtonElementProps & { model: SignInWithMetamaskButtonReadyModel }) {
+  const controller = useSignInWithMetamaskButtonController(model);
+
+  return (
+    <SignInWithMetamaskButtonView
+      {...props}
+      {...controller}
+    />
+  );
+}

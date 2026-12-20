@@ -1,6 +1,7 @@
-/** @jsxImportSource @emotion/react */
-import type { HeadingProps } from '@clerk/ui/mosaic/components/heading';
-import { Heading, headingRecipe } from '@clerk/ui/mosaic/components/heading';
+import type { HeadingProps } from '@clerk/mosaic/components/heading';
+import { Heading, HeadingLevelContext, HeadingLevelProvider } from '@clerk/mosaic/components/heading';
+import type { ReactNode } from 'react';
+import { useContext } from 'react';
 
 import type { StoryMeta } from '@/lib/types';
 
@@ -10,9 +11,26 @@ export { default as __source } from './heading.stories?raw';
 
 export const meta: StoryMeta = {
   group: 'Components',
+  status: 'stable',
   title: 'Heading',
-  source: 'packages/ui/src/mosaic/components/heading.tsx',
-  styles: headingRecipe,
+  source: 'packages/mosaic/src/components/heading/heading.tsx',
+  styles: {
+    _variants: {
+      size: { xs: {}, sm: {}, base: {}, lg: {}, xl: {}, '2xl': {} },
+      color: {
+        brand: {},
+        foreground: {},
+        'foreground-secondary': {},
+        warning: {},
+        negative: {},
+        positive: {},
+      },
+    },
+    _defaultVariants: {
+      size: 'base',
+      color: 'foreground',
+    },
+  },
 };
 
 // Story functions accept Record<string,unknown> (knob values) and cast to HeadingProps.
@@ -68,27 +86,68 @@ export function Sizes(props: Record<string, unknown>) {
   );
 }
 
-export function Intents(props: Record<string, unknown>) {
+export function Colors(props: Record<string, unknown>) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <Heading
         {...knobsAsProps(props)}
-        intent='primary'
+        color='brand'
       >
-        Primary heading
+        Brand heading
       </Heading>
       <Heading
         {...knobsAsProps(props)}
-        intent='mutedForeground'
+        color='foreground'
       >
-        Muted foreground heading
+        Foreground heading
       </Heading>
       <Heading
         {...knobsAsProps(props)}
-        intent='destructive'
+        color='foreground-secondary'
       >
-        Destructive heading
+        Foreground secondary heading
       </Heading>
+      <Heading
+        {...knobsAsProps(props)}
+        color='warning'
+      >
+        Warning heading
+      </Heading>
+      <Heading
+        {...knobsAsProps(props)}
+        color='negative'
+      >
+        Negative heading
+      </Heading>
+      <Heading
+        {...knobsAsProps(props)}
+        color='positive'
+      >
+        Positive heading
+      </Heading>
+    </div>
+  );
+}
+
+function LevelHeading({ children }: { children: ReactNode }) {
+  const level = useContext(HeadingLevelContext);
+  return (
+    <Heading level={level}>
+      {children} (h{level})
+    </Heading>
+  );
+}
+
+export function Levels() {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <LevelHeading>Profile</LevelHeading>
+      <HeadingLevelProvider>
+        <LevelHeading>Page</LevelHeading>
+        <HeadingLevelProvider>
+          <LevelHeading>Section</LevelHeading>
+        </HeadingLevelProvider>
+      </HeadingLevelProvider>
     </div>
   );
 }

@@ -10,7 +10,12 @@ import type {
   PhoneCodeAttempt,
   PhoneCodeConfig,
   PhoneCodeSecondFactorConfig,
+  ResetPasswordEmailCodeFactorConfig,
+  ResetPasswordPhoneCodeFactorConfig,
+  SessionVerifyResetPasswordAttempt,
   TOTPAttempt,
+  TrustedDeviceAttempt,
+  TrustedDeviceConfig,
 } from './factors';
 import type { ActClaim, AgentActClaim } from './jwtv2';
 import type {
@@ -223,7 +228,7 @@ export interface SessionResource extends ClerkResource {
    */
   expireAt: Date;
   /**
-   * The date and time when the session was abandoned by the user.
+   * The date and time when the session will be abandoned due to inactivity.
    */
   abandonAt: Date;
   /**
@@ -247,7 +252,7 @@ export interface SessionResource extends ClerkResource {
    */
   actor: ActClaim | null;
   /**
-   * When the session's actor claim has `type: 'agent'`, this property exposes information about the agent and [Agent Task](https://clerk.com/docs/reference/types/agent-task) that was used to create the session.
+   * Information about the agent using the session, when the session's actor claim has `type: 'agent'`. Otherwise, `null`. Read more about [agent sessions](https://clerk.com/docs/guides/ai/restrict-agent-sessions).
    */
   agent: AgentActClaim | null;
   /**
@@ -282,13 +287,14 @@ export interface SessionResource extends ClerkResource {
   /**
    * Gets the current user's [session token](https://clerk.com/docs/guides/sessions/session-tokens) or a [custom JWT template](https://clerk.com/docs/guides/sessions/jwt-templates).
    *
-   * This method uses a cache so a network request will only be made if the token in memory has expired. The TTL for a Clerk token is one minute. It retries on transient failures (e.g. network errors); when the browser is offline and retries are exhausted, it throws `ClerkOfflineError`.
+   * This method uses a cache so a network request will only be made if the token in memory has expired. The TTL for a Clerk token is one minute. It retries on transient failures (e.g., network errors); when the browser is offline and retries are exhausted, it throws `ClerkOfflineError`.
    *
    * Tokens can only be generated if the user is signed in.
    */
   getToken: GetToken;
   /**
    * Checks if the user is [authorized for the specified Role, Permission, Feature, or Plan](https://clerk.com/docs/guides/secure/authorization-checks) or requires the user to [reverify their credentials](https://clerk.com/docs/guides/secure/reverification) if their last verification is older than allowed.
+   *
    * @skipParametersSection
    */
   checkAuthorization: CheckAuthorization;
@@ -306,12 +312,15 @@ export interface SessionResource extends ClerkResource {
   updatedAt: Date;
   /**
    * Initiates the reverification flow.
+   *
    * @returns A [`SessionVerification`](https://clerk.com/docs/reference/types/session-verification) instance with its status and supported factors.
    */
   startVerification: (params: SessionVerifyCreateParams) => Promise<SessionVerificationResource>;
   /**
    * Initiates the [first factor verification](!first-factor-verification) process. This is a required step to complete a reverification flow when using a preparable factor.
+   *
    * @returns A [`SessionVerification`](https://clerk.com/docs/reference/types/session-verification) instance with its status and supported factors.
+   *
    * @skipParametersSection
    */
   prepareFirstFactorVerification: (
@@ -319,7 +328,9 @@ export interface SessionResource extends ClerkResource {
   ) => Promise<SessionVerificationResource>;
   /**
    * Attempts to complete the [first factor verification](!first-factor-verification) process.
+   *
    * @returns A [`SessionVerification`](https://clerk.com/docs/reference/types/session-verification) instance with its status and supported factors.
+   *
    * @skipParametersSection
    */
   attemptFirstFactorVerification: (
@@ -327,7 +338,9 @@ export interface SessionResource extends ClerkResource {
   ) => Promise<SessionVerificationResource>;
   /**
    * Initiates the [second factor verification](!second-factor-verification) process. This is a required step to complete a reverification flow when using a preparable factor.
+   *
    * @returns A [`SessionVerification`](https://clerk.com/docs/reference/types/session-verification) instance with its status and supported factors.
+   *
    * @skipParametersSection
    */
   prepareSecondFactorVerification: (
@@ -335,7 +348,9 @@ export interface SessionResource extends ClerkResource {
   ) => Promise<SessionVerificationResource>;
   /**
    * Attempts to complete the [second factor verification](!second-factor-verification) process.
+   *
    * @returns A [`SessionVerification`](https://clerk.com/docs/reference/types/session-verification) instance with its status and supported factors.
+   *
    * @skipParametersSection
    */
   attemptSecondFactorVerification: (
@@ -343,9 +358,16 @@ export interface SessionResource extends ClerkResource {
   ) => Promise<SessionVerificationResource>;
   /**
    * Initiates a verification flow using passkeys.
+   *
+   * By default the passkey verifies the first factor. Pass
+   * `{ level: 'second_factor' }` to satisfy the second factor of an
+   * in-progress multi-factor reverification instead. Any other `level`
+   * value is rejected. Throws a `ClerkWebAuthnError` when WebAuthn is
+   * unsupported or the passkey ceremony fails.
+   *
    * @returns A [`SessionVerification`](https://clerk.com/docs/reference/types/session-verification) instance with its status and supported factors.
    */
-  verifyWithPasskey: () => Promise<SessionVerificationResource>;
+  verifyWithPasskey: (params?: SessionVerifyWithPasskeyParams) => Promise<SessionVerificationResource>;
   __internal_toSnapshot: () => SessionJSONSnapshot;
   __internal_touch: (params?: SessionTouchParams) => Promise<ClientResource | undefined>;
 }
@@ -481,6 +503,10 @@ export interface PublicUserData {
    * Indicates whether the user is banned.
    */
   banned?: boolean;
+  /**
+   * Indicates whether the user has been deprovisioned by their identity provider.
+   */
+  deprovisioned?: boolean;
 }
 
 /**
@@ -500,11 +526,11 @@ export type GetTokenOptions = {
    */
   organizationId?: string;
   /**
-   * Whether to skip the cache lookup and force a call to the server instead, even within the TTL. Useful if the token claims are time-sensitive or depend on data that can be updated (e.g. user fields). Defaults to `false`.
+   * Whether to skip the cache lookup and force a call to the server instead, even within the TTL. Useful if the token claims are time-sensitive or depend on data that can be updated (e.g., user fields). Defaults to `false`.
    */
   skipCache?: boolean;
   /**
-   * The name of the JWT template from the [Clerk Dashboard](https://dashboard.clerk.com/~/jwt-templates) to generate a new token from. E.g. 'firebase', 'grafbase', or your custom template's name.
+   * The name of the JWT template from the [Clerk Dashboard](https://dashboard.clerk.com/~/jwt-templates) to generate a new token from. E.g., 'firebase', 'grafbase', or your custom template's name.
    */
   template?: string;
 };
@@ -525,16 +551,51 @@ export type SessionVerifyPrepareFirstFactorParams =
   | EmailCodeConfig
   | PhoneCodeConfig
   | PassKeyConfig
+  | ResetPasswordEmailCodeFactorConfig
+  | ResetPasswordPhoneCodeFactorConfig
   /**
    * @experimental
    */
-  | Omit<EnterpriseSSOConfig, 'actionCompleteRedirectUrl'>;
+  | Omit<EnterpriseSSOConfig, 'actionCompleteRedirectUrl'>
+  /**
+   * @experimental
+   */
+  | TrustedDeviceConfig;
 
 export type SessionVerifyAttemptFirstFactorParams =
   | EmailCodeAttempt
   | PhoneCodeAttempt
   | PasswordAttempt
-  | PasskeyAttempt;
+  | PasskeyAttempt
+  | SessionVerifyResetPasswordAttempt
+  /**
+   * @experimental
+   */
+  | TrustedDeviceAttempt;
 
-export type SessionVerifyPrepareSecondFactorParams = PhoneCodeSecondFactorConfig;
-export type SessionVerifyAttemptSecondFactorParams = PhoneCodeAttempt | TOTPAttempt | BackupCodeAttempt;
+export type SessionVerifyPrepareSecondFactorParams =
+  | PhoneCodeSecondFactorConfig
+  | PassKeyConfig
+  /**
+   * @experimental
+   */
+  | TrustedDeviceConfig;
+export type SessionVerifyAttemptSecondFactorParams =
+  | PhoneCodeAttempt
+  | TOTPAttempt
+  | BackupCodeAttempt
+  | PasskeyAttempt
+  /**
+   * @experimental
+   */
+  | TrustedDeviceAttempt;
+
+/** @generateWithEmptyComment */
+export type SessionVerifyWithPasskeyParams = {
+  /**
+   * Which factor of the reverification the passkey should verify. Defaults
+   * to `'first_factor'`; pass `'second_factor'` to satisfy the second
+   * factor of an in-progress multi-factor reverification.
+   */
+  level?: 'first_factor' | 'second_factor';
+};

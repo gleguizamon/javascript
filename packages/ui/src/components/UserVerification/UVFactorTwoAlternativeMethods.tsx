@@ -1,10 +1,10 @@
+import { backupCodePrefFactorComparator } from '@clerk/shared/internal/clerk-js/factorSorting';
 import type { SessionVerificationSecondFactor } from '@clerk/shared/types';
 import React from 'react';
 
 import { ArrowBlockButton } from '@/ui/elements/ArrowBlockButton';
 import { Card } from '@/ui/elements/Card';
 import { Header } from '@/ui/elements/Header';
-import { backupCodePrefFactorComparator } from '@/ui/utils/factorSorting';
 import { formatSafeIdentifier } from '@/ui/utils/formatSafeIdentifier';
 
 import type { LocalizationKey } from '../../customizables';
@@ -102,6 +102,8 @@ export function getButtonLabel(factor: SessionVerificationSecondFactor): Localiz
       return localizationKeys('reverification.alternativeMethods.blockButton__totp');
     case 'backup_code':
       return localizationKeys('reverification.alternativeMethods.blockButton__backupCode');
+    case 'passkey':
+      return localizationKeys('reverification.alternativeMethods.blockButton__passkey');
     default:
       throw new Error(`Invalid verification strategy: "${(factor as any).strategy}"`);
   }

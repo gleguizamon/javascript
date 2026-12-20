@@ -52,6 +52,7 @@ export const useFieldOTP: UseFieldOTP = params => {
   const codeControlState = useFormControl(id, '');
   const codeControl = useCodeControl(codeControlState);
   const status = useLoadingStatus();
+  const submission = React.useRef<{ inFlight: string | null; queued: string | null }>({ inFlight: null, queued: null });
 
   const resolve = async (param: any) => {
     // TODO: Localize this
@@ -61,21 +62,51 @@ export const useFieldOTP: UseFieldOTP = params => {
   };
 
   const reject = async (err: any) => {
+    const { inFlight: failed, queued } = submission.current;
+    submission.current = { inFlight: null, queued: null };
     handleError(err, [codeControlState], card.setError);
     status.setIdle();
+    if (queued !== null && queued !== failed) {
+      submit(queued);
+      return;
+    }
     await sleep(750);
     codeControl.reset();
   };
 
-  codeControl.onCodeEntryFinished(code => {
+  const submit = (code: string) => {
+    submission.current = { inFlight: code, queued: null };
     status.setLoading();
     codeControlState.clearFeedback();
     paramsOnCodeEntryFinished(code, resolve, reject);
+  };
+
+  React.useLayoutEffect(() => {
+    codeControl.onCodeEntryFinished(code => {
+      if (submission.current.inFlight !== null) {
+        submission.current.queued = code;
+        return;
+      }
+      submit(code);
+    });
   });
 
   const onFakeContinue = () => {
-    codeControlState.clearFeedback();
-    paramsOnCodeEntryFinished('', resolve, reject);
+    if (submission.current.inFlight !== null) {
+      return;
+    }
+
+    const code = codeControl.otpInputProps.values.filter(Boolean).join('');
+    if (code.length === codeControl.otpInputProps.length) {
+      return;
+    }
+
+    codeControlState.setError({
+      code: 'form_param_nil',
+      message: 'Enter code.',
+      longMessage: 'Enter code.',
+      meta: { paramName: id },
+    });
   };
 
   const onResendCode = useCallback<React.MouseEventHandler<HTMLButtonElement>>(
@@ -164,16 +195,9 @@ export const OTPResendButton = () => {
 };
 
 export const OTPCodeControl = () => {
-  const [disabled, setDisabled] = React.useState(false);
   const { otpControl, isLoading, isDisabled } = useOTPInputContext();
   const { autoFocus: optionAutoFocus } = useAppearance().parsedOptions;
-  const { feedback, values, setValues, feedbackType, length } = otpControl.otpInputProps;
-
-  React.useEffect(() => {
-    if (feedback) {
-      setDisabled(true);
-    }
-  }, [feedback]);
+  const { values, setValues, feedbackType, length } = otpControl.otpInputProps;
 
   return (
     <Box
@@ -202,11 +226,11 @@ export const OTPCodeControl = () => {
             role='group'
           >
             {slots.map((slot, index: number) => (
-              <Slot
+              <OTPInputSlot
                 // eslint-disable-next-line react/no-array-index-key
                 key={index}
                 elementDescriptor={descriptors.otpCodeFieldInput}
-                isDisabled={isDisabled || isLoading || disabled || feedbackType === 'success'}
+                isDisabled={isDisabled || isLoading || feedbackType === 'success'}
                 hasError={feedbackType === 'error'}
                 isSuccessfullyFilled={feedbackType === 'success'}
                 {...slot}
@@ -219,36 +243,41 @@ export const OTPCodeControl = () => {
   );
 };
 
-function Slot(props: SlotProps & PropsOfComponent<typeof OTPInputSegment> & { isSuccessfullyFilled?: boolean }) {
+export function OTPInputSlot(
+  props: SlotProps & PropsOfComponent<typeof OTPInputSegment> & { isSuccessfullyFilled?: boolean },
+) {
   const { isSuccessfullyFilled, ...otpProps } = props;
-  const { char, hasFakeCaret, isActive, placeholderChar, ...rest } = otpProps;
+  const { char, hasFakeCaret, isActive, placeholderChar, sx, ...rest } = otpProps;
   return (
     <OTPInputSegment
       data-testid='otp-input-segment'
       {...rest}
       focusRing={isActive}
       variant='default'
-      sx={t => ({
-        textAlign: 'center',
-        ...common.textVariants(t).h2,
-        padding: `${t.space.$0x5} 0`,
-        boxSizing: 'border-box',
-        display: 'flex',
-        position: 'relative',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: t.space.$10,
-        width: t.space.$10,
-        color: t.colors.$colorInputForeground,
-        borderWidth: t.borderWidths.$normal,
-        borderRadius: t.radii.$md,
-        ...(isSuccessfullyFilled ? { borderColor: t.colors.$success500 } : common.borderColor(t, props)),
-        backgroundColor: 'unset',
-        [mqu.sm]: {
-          height: t.space.$8,
-          width: t.space.$8,
-        },
-      })}
+      sx={[
+        t => ({
+          textAlign: 'center',
+          ...common.textVariants(t).h2,
+          padding: `${t.space.$0x5} 0`,
+          boxSizing: 'border-box',
+          display: 'flex',
+          position: 'relative',
+          alignItems: 'center',
+          justifyContent: 'center',
+          height: t.space.$10,
+          width: t.space.$10,
+          color: t.colors.$colorInputForeground,
+          borderWidth: t.borderWidths.$normal,
+          borderRadius: t.radii.$md,
+          ...(isSuccessfullyFilled ? { borderColor: t.colors.$success500 } : common.borderColor(t, props)),
+          backgroundColor: 'unset',
+          [mqu.sm]: {
+            height: t.space.$8,
+            width: t.space.$8,
+          },
+        }),
+        sx,
+      ]}
     >
       {char !== null && <div>{char}</div>}
       {hasFakeCaret && <FakeCaret />}

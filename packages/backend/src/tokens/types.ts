@@ -1,5 +1,5 @@
 import type { MatchFunction } from '@clerk/shared/pathToRegexp';
-import type { PendingSessionOptions } from '@clerk/shared/types';
+import type { Autocomplete, PendingSessionOptions } from '@clerk/shared/types';
 
 import type { ApiClient, APIKey, IdPOAuthAccessToken, M2MToken } from '../api';
 import type {
@@ -13,12 +13,34 @@ import type {
 import type { SessionTokenType, TokenType } from './tokenTypes';
 import type { VerifyTokenOptions } from './verify';
 
+type PoppyApi = {
+  type: Autocomplete<'mcp' | 'openapi'>;
+  url: string;
+  description: string;
+};
+
 /**
  * @interface
  */
 export type AuthenticateRequestOptions = {
   /**
-   * The Clerk Publishable Key from the [**API keys**](https://dashboard.clerk.com/last-active?path=api-keys) page in the Clerk Dashboard.
+   * Serve Poppy discovery through supported framework middleware, such as `clerkMiddleware()`.
+   * This option has no effect when passed directly to `clerkClient.authenticateRequest()`.
+   * Set it to `true` to serve Clerk's metadata unchanged, or supply `apis` to publish additional APIs at
+   * `/.well-known/poppy.json`.
+   * The Backend API supplies Clerk's hosted browser Session endpoint. No application join or callback route is needed.
+   */
+  poppy?:
+    | boolean
+    | {
+        /**
+         * Additional APIs to publish in `/.well-known/poppy.json`.
+         * Each entry requires a `type` (for example, `'mcp'` or `'openapi'`), a `url`, and a `description`.
+         */
+        apis?: readonly PoppyApi[];
+      };
+  /**
+   * The Clerk Publishable Key from the [**API keys**](https://dashboard.clerk.com/~/api-keys) page in the Clerk Dashboard.
    */
   publishableKey?: string;
   /**
@@ -62,6 +84,10 @@ export type AuthenticateRequestOptions = {
    * @internal
    */
   apiClient?: ApiClient;
+  /**
+   * @internal
+   */
+  userAgent?: string;
   /**
    * The type of token to accept.
    * @default 'session_token'
@@ -163,7 +189,7 @@ export type OrganizationSyncTargetMatchers = {
 };
 
 /**
- * Represents an Organization or a Personal Account - e.g. an
+ * Represents an Organization or a Personal Account - i.e., an
  * entity that can be activated by the handshake API.
  */
 export type OrganizationSyncTarget =

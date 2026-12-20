@@ -1,0 +1,66 @@
+'use client';
+
+import type { ReactElement } from 'react';
+
+import { useInviteMembersController } from '../organization-profile/organization-profile-members-panel/organization-profile-invite-members.controller';
+import { useInviteMembersButtonAccessModel, useInviteMembersButtonModel } from './invite-members-button.model';
+import type { InviteMembersButtonProps } from './invite-members-button.types';
+import type { InviteMembersButtonElementProps } from './invite-members-button.view';
+import { InviteMembersButtonView } from './invite-members-button.view';
+
+/**
+ * A headless button that opens the invite-members dialog for the active Organization. It ships no
+ * styles: it renders a plain `<button>` labeled "Invite members", `children` replaces the label, and
+ * `render` swaps the element for your own. Your `onClick` runs after the dialog opens. It reads
+ * the Organization and the user's Permissions from Clerk, so it takes no data. It renders `fallback`
+ * until Clerk loads, and nothing at all without an active Organization or the
+ * `org:sys_memberships:manage` Permission.
+ *
+ * @example
+ * ```tsx
+ * import { InviteMembersButton } from '@clerk/nextjs/preview';
+ *
+ * <InviteMembersButton />
+ * ```
+ *
+ * @example
+ * `render` takes the element to render, with the button's props merged into it.
+ * ```tsx
+ * <InviteMembersButton render={<MyButton variant='outline' />}>Add teammates</InviteMembersButton>
+ * ```
+ */
+export function InviteMembersButton({ fallback, ...props }: InviteMembersButtonProps = {}): ReactElement | null {
+  const access = useInviteMembersButtonAccessModel();
+
+  if (access.status === 'loading') {
+    return <>{fallback}</>;
+  }
+
+  if (access.status === 'hidden') {
+    return null;
+  }
+
+  return (
+    <ConnectedInviteMembersButton
+      key={`${access.organizationId}:${access.sessionId}`}
+      {...props}
+    />
+  );
+}
+
+function ConnectedInviteMembersButton(props: InviteMembersButtonElementProps): ReactElement | null {
+  const model = useInviteMembersButtonModel();
+  const { onInvite, ...controller } = useInviteMembersController(model);
+
+  if (!onInvite) {
+    return null;
+  }
+
+  return (
+    <InviteMembersButtonView
+      {...props}
+      {...controller}
+      onInvite={onInvite}
+    />
+  );
+}

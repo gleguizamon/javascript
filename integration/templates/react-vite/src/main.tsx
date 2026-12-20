@@ -132,7 +132,7 @@ const router = createBrowserRouter([
         element: <OrganizationList />,
       },
       {
-        path: '/organization-switcher',
+        path: '/switcher',
         element: <OrganizationSwitcher />,
       },
       {
@@ -142,6 +142,18 @@ const router = createBrowserRouter([
       {
         path: '/clerk-status',
         element: <ClerkStatusPage />,
+      },
+      {
+        path: '/preview-user-button',
+        lazy: () => import('./preview-user-button').then(m => ({ Component: m.default })),
+      },
+      {
+        path: '/preview-sign-in',
+        lazy: () => import('./preview-sign-in').then(m => ({ Component: m.default })),
+      },
+      {
+        path: '/preview-sign-up',
+        lazy: () => import('./preview-sign-up').then(m => ({ Component: m.default })),
       },
     ],
   },

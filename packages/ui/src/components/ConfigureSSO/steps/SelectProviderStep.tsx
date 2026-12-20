@@ -1,6 +1,8 @@
 import { iconImageUrl } from '@clerk/shared/constants';
+import type { OAuthProvider } from '@clerk/shared/types';
 import React from 'react';
 
+import { ProviderIcon } from '@/common';
 import type { LocalizationKey } from '@/customizables';
 import {
   Box,
@@ -10,64 +12,34 @@ import {
   Grid,
   localizationKeys,
   RadioInput,
-  Span,
   Text,
   useLocalizations,
 } from '@/customizables';
 import { useCardState } from '@/elements/contexts';
 import { common, mqu } from '@/styledSystem';
 import { Alert } from '@/ui/elements/Alert';
-import { handleError } from '@/utils/errorHandler';
+import { getFieldError, getGlobalError, handleError } from '@/utils/errorHandler';
 
 import { ChangeProviderDialog } from '../ChangeProviderDialog';
 import { useConfigureSSO } from '../ConfigureSSOContext';
+import { PROVIDER_GROUPS, providerLabel, toProviderCard } from '../domain/providers';
 import { Step } from '../elements/Step';
 import { useWizard } from '../elements/Wizard';
 import type { ProviderType } from '../types';
 
-const MONOCHROMATIC_PROVIDER_ICONS: ReadonlySet<string> = new Set(['okta']);
-const PROVIDER_GROUPS: ReadonlyArray<{
-  id: 'saml';
-  label: LocalizationKey;
-  options: ReadonlyArray<{ id: ProviderType; label: LocalizationKey; iconId: string }>;
-}> = [
-  {
-    id: 'saml',
-    label: localizationKeys('configureSSO.selectProviderStep.saml.groupLabel'),
-    options: [
-      { id: 'saml_okta', label: localizationKeys('configureSSO.selectProviderStep.saml.okta'), iconId: 'okta' },
-      {
-        id: 'saml_microsoft',
-        label: localizationKeys('configureSSO.selectProviderStep.saml.microsoft'),
-        iconId: 'microsoft',
-      },
-      {
-        id: 'saml_google',
-        label: localizationKeys('configureSSO.selectProviderStep.saml.google'),
-        iconId: 'google',
-      },
-      {
-        id: 'saml_custom',
-        label: localizationKeys('configureSSO.selectProviderStep.saml.customSaml'),
-        iconId: 'saml',
-      },
-    ],
-  },
-];
-
-const providerLabel = (provider: ProviderType): LocalizationKey | undefined =>
-  PROVIDER_GROUPS.flatMap(group => group.options).find(option => option.id === provider)?.label;
-
 export const SelectProviderStep = (): JSX.Element => {
   const {
     organizationEnterpriseConnection: c,
+    enterpriseConnection,
     enterpriseConnectionMutations: { createConnection, changeProvider },
     contentRef,
   } = useConfigureSSO();
   const { goNext, goPrev, isFirstStep } = useWizard();
   const { t } = useLocalizations();
 
-  const [selected, setSelected] = React.useState<ProviderType | null>(c.provider ?? null);
+  const currentCard = c.provider ? toProviderCard(c.provider) : null;
+
+  const [selected, setSelected] = React.useState<ProviderType | null>(currentCard);
   const card = useCardState();
 
   const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -78,20 +50,20 @@ export const SelectProviderStep = (): JSX.Element => {
     setSelected(next);
   };
 
-  const isChangingProvider = c.hasConnection && selected !== null && selected !== c.provider;
+  const isChangingProvider = c.hasConnection && selected !== null && selected !== currentCard;
 
   const handleContinue = async (): Promise<void> => {
     if (!selected) {
       return;
     }
 
-    if (c.hasConnection && selected === c.provider) {
+    if (c.hasConnection && selected === currentCard) {
       void goNext();
       return;
     }
 
     if (isChangingProvider) {
-      setChangeFromProvider(c.provider ?? null);
+      setChangeFromProvider(currentCard);
       setIsChangeDialogOpen(true);
       return;
     }
@@ -103,8 +75,19 @@ export const SelectProviderStep = (): JSX.Element => {
       await createConnection(selected);
       void goNext();
     } catch (err) {
-      handleError(err as Error, [], card.setError);
+      handleCreateError(err as Error);
       setIsSubmitting(false);
+    }
+  };
+
+  // FAPI reports a domain another connection already authenticates as a field
+  // error on `domains`. This step has no domains field, so it surfaces as the
+  // step's alert instead of vanishing.
+  const handleCreateError = (err: Error) => {
+    handleError(err, [], card.setError);
+    const fieldError = getFieldError(err);
+    if (fieldError && !getGlobalError(err)) {
+      card.setError(fieldError);
     }
   };
 
@@ -117,10 +100,14 @@ export const SelectProviderStep = (): JSX.Element => {
     setIsSubmitting(true);
 
     try {
-      await changeProvider(selected);
+      if (enterpriseConnection) {
+        await changeProvider(enterpriseConnection.id, selected);
+      } else {
+        await createConnection(selected);
+      }
       void goNext();
     } catch (err) {
-      handleError(err as Error, [], card.setError);
+      handleCreateError(err as Error);
       setIsChangeDialogOpen(false);
       setChangeFromProvider(null);
       setIsSubmitting(false);
@@ -221,6 +208,7 @@ export const SelectProviderStep = (): JSX.Element => {
             isSubmitting={isSubmitting}
             nextProviderLabel={nextProviderLabel}
             currentProviderLabel={currentProviderLabel}
+            connectionName={enterpriseConnection?.name ?? ''}
             contentRef={contentRef}
           />
         ) : null}
@@ -285,31 +273,14 @@ const ProviderCard = ({ name, value, iconId, label, checked, onChange }: Provide
         sx={common.visuallyHidden()}
       />
 
-      <Span
+      <ProviderIcon
+        id={iconId as OAuthProvider}
+        iconUrl={iconImageUrl(iconId)}
+        name={labelText}
+        size='$8'
+        aria-hidden
         elementDescriptor={descriptors.configureSSOProviderCardIcon}
         elementId={descriptors.configureSSOProviderCardIcon.setId(value)}
-        aria-hidden
-        sx={theme => {
-          const isMonochromatic = MONOCHROMATIC_PROVIDER_ICONS.has(iconId);
-          const baseSize = { width: theme.sizes.$8, height: theme.sizes.$8 };
-          if (isMonochromatic) {
-            return {
-              ...baseSize,
-              backgroundColor: theme.colors.$colorForeground,
-              maskImage: `url(${iconImageUrl(iconId)})`,
-              maskSize: 'contain',
-              maskPosition: 'center',
-              maskRepeat: 'no-repeat',
-            };
-          }
-          return {
-            ...baseSize,
-            backgroundImage: `url(${iconImageUrl(iconId)})`,
-            backgroundSize: 'contain',
-            backgroundPosition: 'center',
-            backgroundRepeat: 'no-repeat',
-          };
-        }}
       />
 
       <Text

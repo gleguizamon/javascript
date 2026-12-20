@@ -83,11 +83,11 @@ export class AuthCookieService {
 
     eventBus.on(events.UserSignOut, () => this.handleSignOut());
 
-    // After Environment resolves, re-write dev browser cookies with correct
-    // partitioned attributes. Dev browser cookies are initially written before
-    // Environment is fetched, so they may have stale attributes.
+    // Environment can resolve after auth cookies are first written.
     eventBus.on(events.EnvironmentUpdate, () => {
       this.devBrowser.refreshCookies();
+      void this.refreshSessionToken({ updateCookieImmediately: true });
+      this.setClientUatCookieForDevelopmentInstances();
     });
 
     this.refreshTokenOnFocus();
@@ -266,6 +266,9 @@ export class AuthCookieService {
   }
 
   public setClientUatCookieForDevelopmentInstances() {
+    if (!this.clerk.client) {
+      return;
+    }
     if (this.instanceType !== 'production' && this.inCustomDevelopmentDomain()) {
       this.clientUat.set(this.clerk.client);
     }
@@ -318,6 +321,48 @@ export class AuthCookieService {
     } else {
       this.activeCookie.remove();
     }
+  }
+
+  public getBlockingActiveContext(): string | undefined {
+    if (document.hasFocus() || this.inVisibleCrossOriginIframe()) {
+      return undefined;
+    }
+
+    const activeContext = this.activeCookie.get();
+    const [activeSessionId] = activeContext?.split(':') ?? [];
+    return activeSessionId ? activeContext : undefined;
+  }
+
+  public writeActivationCookie(
+    token: string,
+    activation: { sessionId: string; organizationId: string; expectedContext: string },
+  ) {
+    const { sessionId, organizationId, expectedContext } = activation;
+    const [expectedSessionId] = expectedContext.split(':');
+    const signedInSessionIds = this.clerk.client?.signedInSessions.map(session => session.id) ?? [];
+    if (
+      this.activeCookie.get() !== expectedContext ||
+      signedInSessionIds.includes(expectedSessionId) ||
+      !signedInSessionIds.includes(sessionId)
+    ) {
+      return;
+    }
+
+    const incoming = this.#decodeToken(token);
+    if (
+      !incoming ||
+      tokenSid(incoming) !== sessionId ||
+      normalizeOrgId(tokenOrgId(incoming)) !== normalizeOrgId(organizationId)
+    ) {
+      return;
+    }
+
+    if (this.#shouldDropStaleToken(token)) {
+      return;
+    }
+
+    this.activeCookie.set(`${sessionId}:${organizationId}`);
+    this.sessionCookie.set(token);
   }
 
   private inVisibleCrossOriginIframe() {

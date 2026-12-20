@@ -7,7 +7,8 @@ import type { AuthenticateContext } from './authenticateContext';
 import type { SignedInState, SignedOutState } from './authStatus';
 import { AuthErrorReason, signedIn, signedOut } from './authStatus';
 import { getCookieName, getCookieValue } from './cookie';
-import { loadClerkJwkFromPem, loadClerkJWKFromRemote } from './keys';
+import { isNonSessionJwtCategory } from './jwtCategories';
+import { loadVerificationKey } from './keys';
 import type { OrganizationMatcher } from './organizationMatcher';
 import { TokenType } from './tokenTypes';
 import type { OrganizationSyncOptions, OrganizationSyncTarget } from './types';
@@ -27,6 +28,19 @@ async function verifyHandshakeJwt(token: string, { key }: VerifyJwtOptions): Pro
 
   assertHeaderType(typ);
   assertHeaderAlgorithm(alg);
+
+  // Handshake tokens are minted with the session-token category, so any other class signed by
+  // the same instance key is not one. Without this a JWT-template token passes, and a template
+  // can carry an author-controlled top-level `handshake[]` claim that resolveHandshake emits
+  // verbatim as Set-Cookie (AISEC-85). An absent category is still tolerated here, unlike the
+  // session paths, because the edge session-minter signs handshake tokens without one.
+  if (header.cat !== undefined && isNonSessionJwtCategory(header.cat)) {
+    throw new TokenVerificationError({
+      action: TokenVerificationErrorAction.EnsureClerkJWT,
+      reason: TokenVerificationErrorReason.TokenInvalid,
+      message: 'Invalid handshake token category.',
+    });
+  }
 
   const { data: signatureValid, errors: signatureErrors } = await hasValidSignature(decoded, key);
   if (signatureErrors) {
@@ -54,7 +68,7 @@ export async function verifyHandshakeToken(
   token: string,
   options: VerifyTokenOptions,
 ): Promise<{ handshake: string[] }> {
-  const { secretKey, apiUrl, apiVersion, jwksCacheTtlInMs, jwtKey, skipJwksCache } = options;
+  const { secretKey, jwtKey } = options;
 
   const { data, errors } = decodeJwt(token);
   if (errors) {
@@ -63,14 +77,7 @@ export async function verifyHandshakeToken(
 
   const { kid } = data.header;
 
-  let key;
-
-  if (jwtKey) {
-    key = loadClerkJwkFromPem({ kid, pem: jwtKey });
-  } else if (secretKey) {
-    // Fetch JWKS from Backend API using the key
-    key = await loadClerkJWKFromRemote({ secretKey, apiUrl, apiVersion, kid, jwksCacheTtlInMs, skipJwksCache });
-  } else {
+  if (!jwtKey && !secretKey) {
     throw new TokenVerificationError({
       action: TokenVerificationErrorAction.SetClerkJWTKey,
       message: 'Failed to resolve JWK during handshake verification.',
@@ -78,6 +85,7 @@ export async function verifyHandshakeToken(
     });
   }
 
+  const key = await loadVerificationKey({ ...options, kid, pem: jwtKey });
   return verifyHandshakeJwt(token, { key });
 }
 
@@ -334,7 +342,8 @@ ${developmentError.getFullMessage()}`,
 
     const newCounterValue = this.authenticateContext.handshakeRedirectLoopCounter + 1;
     const cookieName = constants.Cookies.RedirectCount;
-    headers.append('Set-Cookie', `${cookieName}=${newCounterValue}; SameSite=Lax; HttpOnly; Max-Age=2`);
+    const secure = this.authenticateContext.clerkUrl.protocol === 'https:' ? '; Secure' : '';
+    headers.append('Set-Cookie', `${cookieName}=${newCounterValue}; SameSite=Lax; HttpOnly; Max-Age=2${secure}`);
     return false;
   }
 

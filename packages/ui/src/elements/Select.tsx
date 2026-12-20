@@ -1,7 +1,8 @@
 import { createContextAndHook } from '@clerk/shared/react';
 import type { SelectId } from '@clerk/shared/types';
+import { FloatingList, useInteractions, useListItem, useListNavigation } from '@floating-ui/react';
 import type { PropsWithChildren, ReactElement, ReactNode } from 'react';
-import React, { useState } from 'react';
+import React from 'react';
 
 import { Button, descriptors, Flex, Icon, Input, Text } from '../customizables';
 import { usePopover, useSearchInput } from '../hooks';
@@ -15,15 +16,14 @@ import { Popover } from './Popover';
 
 type UsePopoverReturn = ReturnType<typeof usePopover>;
 type UseSearchInputReturn = ReturnType<typeof useSearchInput>;
+type UseInteractionsReturn = ReturnType<typeof useInteractions>;
 
-type Option = { value: string | null; label?: string };
+type Option = { value: string | null; label?: string; disabled?: boolean };
 
 type RenderOption<O extends Option> = (option: O, index?: number, isSelected?: boolean) => ReactNode;
 
-type SelectProps<O extends Option> = {
+type SelectBaseProps<O extends Option> = {
   options: O[];
-  value: string | null;
-  onChange: (option: O) => void;
   searchPlaceholder?: string;
   placeholder?: string;
   comparator?: (term: string, option: O) => boolean;
@@ -34,17 +34,38 @@ type SelectProps<O extends Option> = {
   referenceElement?: React.RefObject<HTMLElement>;
 };
 
+type SelectSingleProps<O extends Option> = SelectBaseProps<O> & {
+  multiple?: false;
+  value: string | null;
+  onChange: (option: O) => void;
+};
+
+type SelectMultipleProps<O extends Option> = SelectBaseProps<O> & {
+  multiple: true;
+  value: Array<O['value']>;
+  onChange: (value: Array<O['value']>) => void;
+};
+
+type SelectProps<O extends Option> = SelectSingleProps<O> | SelectMultipleProps<O>;
+
 type SelectState<O extends Option> = Pick<
-  SelectProps<O>,
-  'placeholder' | 'searchPlaceholder' | 'elementId' | 'value' | 'comparator' | 'noResultsMessage'
+  SelectBaseProps<O>,
+  'placeholder' | 'searchPlaceholder' | 'elementId' | 'comparator' | 'noResultsMessage'
 > & {
   popoverCtx: UsePopoverReturn;
   searchInputCtx: UseSearchInputReturn;
   renderOption: RenderOption<O>;
   buttonRenderOption: RenderOption<O>;
-  selectedOption: Option | null;
+  multiple: boolean;
+  selectedValues: Array<Option['value']>;
+  selectedOptions: O[];
   select: (option: O) => void;
-  focusedItemRef: React.RefObject<HTMLDivElement>;
+  getReferenceProps: UseInteractionsReturn['getReferenceProps'];
+  getFloatingProps: UseInteractionsReturn['getFloatingProps'];
+  getItemProps: UseInteractionsReturn['getItemProps'];
+  activeIndex: number | null;
+  setActiveIndex: React.Dispatch<React.SetStateAction<number | null>>;
+  elementsRef: React.MutableRefObject<Array<HTMLElement | null>>;
   onTriggerClick: () => void;
   generatedTriggerId: string;
   triggerId: string;
@@ -87,9 +108,7 @@ const defaultButtonRenderOption = <O extends Option>(option: O) => {
 
 export const Select = withFloatingTree(<O extends Option>(props: PropsWithChildren<SelectProps<O>>) => {
   const {
-    value,
     options,
-    onChange,
     renderOption,
     noResultsMessage,
     comparator,
@@ -99,8 +118,9 @@ export const Select = withFloatingTree(<O extends Option>(props: PropsWithChildr
     children,
     portal = false,
     referenceElement = null,
-    ...rest
   } = props;
+  const selectedValues = props.multiple ? props.value : [props.value];
+  const selectedOptions = selectedValues.flatMap(value => options.filter(o => o.value === value).slice(0, 1));
   const popoverCtx = usePopover({
     autoUpdate: true,
     // +2px compensates for the 1px border on each side of the trigger
@@ -109,22 +129,57 @@ export const Select = withFloatingTree(<O extends Option>(props: PropsWithChildr
     offset: { mainAxis: 6, crossAxis: -1 },
   });
   const togglePopover = popoverCtx.toggle;
-  const focusedItemRef = React.useRef<HTMLDivElement>(null);
-  const generatedTriggerId = React.useId();
-  const generatedListboxId = React.useId();
-  const [triggerId, setTriggerId] = React.useState(generatedTriggerId);
-  const [listboxId, setListboxId] = React.useState(generatedListboxId);
+  const { context } = popoverCtx;
+  const elementsRef = React.useRef<Array<HTMLElement | null>>([]);
+  const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
+
   const searchInputCtx = useSearchInput({
     items: options,
     comparator: comparator || (() => true),
   });
 
+  // Delegate keyboard interactions to floating-ui so the trigger opens the
+  // listbox on ArrowUp/ArrowDown and navigation stays a single source of truth.
+  // `virtual` keeps DOM focus on the listbox (or the search input in combobox
+  // mode) and exposes the active option via `aria-activedescendant`.
+  const navigableOptions = props.multiple ? searchInputCtx.filteredItems : options;
+  const liveSelectedIndex = navigableOptions.findIndex(o => !o.disabled && selectedValues.includes(o.value));
+  const [openedSelectedIndex, setOpenedSelectedIndex] = React.useState(liveSelectedIndex);
+  const [trackedIsOpen, setTrackedIsOpen] = React.useState(popoverCtx.isOpen);
+  if (trackedIsOpen !== popoverCtx.isOpen) {
+    setTrackedIsOpen(popoverCtx.isOpen);
+    setOpenedSelectedIndex(liveSelectedIndex);
+  }
+  const selectedIndex = props.multiple && popoverCtx.isOpen ? openedSelectedIndex : liveSelectedIndex;
+  const listNavigation = useListNavigation(context, {
+    listRef: elementsRef,
+    activeIndex,
+    selectedIndex: selectedIndex === -1 ? null : selectedIndex,
+    onNavigate: setActiveIndex,
+    loop: true,
+    virtual: true,
+  });
+  const { getReferenceProps, getFloatingProps, getItemProps } = useInteractions([listNavigation]);
+
+  const generatedTriggerId = React.useId();
+  const generatedListboxId = React.useId();
+  const [triggerId, setTriggerId] = React.useState(generatedTriggerId);
+  const [listboxId, setListboxId] = React.useState(generatedListboxId);
+
+  const { multiple, value, onChange } = props;
   const select = React.useCallback(
     (option: O) => {
-      onChange?.(option);
+      if (option.disabled) {
+        return;
+      }
+      if (multiple) {
+        onChange(value.includes(option.value) ? value.filter(v => v !== option.value) : [...value, option.value]);
+        return;
+      }
+      onChange(option);
       togglePopover();
     },
-    [togglePopover, onChange],
+    [multiple, value, onChange, togglePopover],
   );
 
   const defaultChildren = (
@@ -140,16 +195,22 @@ export const Select = withFloatingTree(<O extends Option>(props: PropsWithChildr
         value: {
           popoverCtx,
           searchInputCtx,
-          selectedOption: options.find(o => o.value === value) || null,
+          multiple: multiple === true,
+          selectedValues,
+          selectedOptions,
           noResultsMessage,
-          focusedItemRef,
-          value,
           renderOption: renderOption || defaultRenderOption,
           buttonRenderOption: renderOption || defaultButtonRenderOption,
           placeholder,
           searchPlaceholder,
           comparator,
           select,
+          getReferenceProps,
+          getFloatingProps,
+          getItemProps,
+          activeIndex,
+          setActiveIndex,
+          elementsRef,
           onTriggerClick: togglePopover,
           generatedTriggerId,
           triggerId,
@@ -161,7 +222,6 @@ export const Select = withFloatingTree(<O extends Option>(props: PropsWithChildr
           portal,
         },
       }}
-      {...rest}
     >
       {React.Children.count(children) ? children : defaultChildren}
     </SelectStateCtx.Provider>
@@ -171,41 +231,45 @@ export const Select = withFloatingTree(<O extends Option>(props: PropsWithChildr
 type SelectrenderOptionProps<O extends Option> = {
   option: Option;
   index: number;
+  id: string;
   renderOption: RenderOption<O>;
   handleSelect: (option: Option) => void;
+  getItemProps: UseInteractionsReturn['getItemProps'];
   isFocused?: boolean;
   isSelected?: boolean;
   elementId?: SelectId;
 };
 
-const SelectRenderOption = React.memo(
-  React.forwardRef((props: SelectrenderOptionProps<any>, ref?: React.ForwardedRef<HTMLDivElement>) => {
-    const { option, renderOption, isSelected, index, handleSelect, isFocused, elementId } = props;
+const SelectRenderOption = React.memo((props: SelectrenderOptionProps<any>) => {
+  const { option, renderOption, isSelected, index, id, handleSelect, getItemProps, isFocused, elementId } = props;
+  const item = useListItem();
 
-    return (
-      <Flex
-        ref={ref}
-        role='option'
-        aria-selected={isSelected}
-        sx={{
-          userSelect: 'none',
-          cursor: 'pointer',
-        }}
-        onClick={() => {
-          handleSelect(option);
-        }}
-      >
-        {React.cloneElement(renderOption(option, index, isSelected) as React.ReactElement<unknown>, {
-          //@ts-expect-error
-          elementDescriptor: descriptors.selectOption,
-          elementId: descriptors.selectOption.setId(elementId),
-          'data-selected': isSelected,
-          'data-focused': isFocused,
-        })}
-      </Flex>
-    );
-  }),
-);
+  return (
+    <Flex
+      ref={item.ref}
+      id={id}
+      role='option'
+      aria-selected={isSelected}
+      aria-disabled={option.disabled || undefined}
+      sx={{
+        userSelect: 'none',
+        cursor: option.disabled ? 'not-allowed' : 'pointer',
+      }}
+      {...getItemProps({
+        onClick: () => handleSelect(option),
+      })}
+    >
+      {React.cloneElement(renderOption(option, index, isSelected) as React.ReactElement<unknown>, {
+        //@ts-expect-error
+        elementDescriptor: descriptors.selectOption,
+        elementId: descriptors.selectOption.setId(elementId),
+        'data-selected': isSelected,
+        'data-focused': isFocused,
+        'data-disabled': option.disabled,
+      })}
+    </Flex>
+  );
+});
 
 const SelectSearchbar = (props: PropsOfComponent<typeof InputWithIcon>) => {
   const { sx, ...rest } = props;
@@ -273,81 +337,79 @@ export const SelectOptionList = (props: SelectOptionListProps) => {
   const {
     popoverCtx,
     searchInputCtx,
-    value,
+    multiple,
+    selectedValues,
     renderOption,
     searchPlaceholder,
     comparator,
-    focusedItemRef,
     noResultsMessage,
     select,
-    onTriggerClick,
     elementId,
     triggerId,
     generatedListboxId,
     setListboxId,
     portal,
+    getFloatingProps,
+    getItemProps,
+    activeIndex,
+    setActiveIndex,
+    elementsRef,
   } = useSelectState();
   const { filteredItems: options, searchInputProps } = searchInputCtx;
-  const [focusedIndex, setFocusedIndex] = useState(0);
   const { isOpen, floating, styles, nodeId, context } = popoverCtx;
   const containerRef = React.useRef<HTMLDivElement>(null);
   const effectiveListboxId = id ?? generatedListboxId;
   const effectiveAriaLabelledBy = ariaLabelledBy ?? (ariaLabel ? undefined : triggerId);
+  const optionId = (index: number) => `${effectiveListboxId}-option-${index}`;
 
   React.useEffect(() => {
     setListboxId(effectiveListboxId);
   }, [effectiveListboxId, setListboxId]);
 
-  const scrollToItemOnSelectedIndexChange = () => {
-    if (!isOpen) {
-      setFocusedIndex(-1);
-      return;
-    }
-    // Jest could not resolve `focusedItemRef.current` so we need to call scrollIntoView with ?.()
-    focusedItemRef.current?.scrollIntoView?.({ block: 'nearest' });
-  };
-
-  React.useEffect(scrollToItemOnSelectedIndexChange, [focusedIndex, isOpen]);
-  React.useEffect(() => setFocusedIndex(0), [options.length]);
+  // Reset the highlighted option to the top of the list whenever the filtered
+  // results change while searching. Intentionally keyed only on the result
+  // count (or, in multiple mode, the result values) so it does not fight
+  // floating-ui's highlight-on-open behavior.
+  const resultsKey = multiple ? options.map(o => o.value).join('\u0000') : options.length;
   React.useEffect(() => {
-    if (!comparator) {
-      containerRef?.current?.focus();
-    }
-
     if (isOpen) {
-      setFocusedIndex(options.findIndex(o => o.value === value));
-      // Jest could not resolve `focusedItemRef.current` so we need to call scrollIntoView with ?.()
-      focusedItemRef.current?.scrollIntoView?.({ block: 'nearest' });
-      return;
+      const firstEnabledIndex = options.findIndex(o => !o.disabled);
+      setActiveIndex(firstEnabledIndex === -1 ? 0 : firstEnabledIndex);
     }
-  }, [isOpen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resultsKey]);
+
+  React.useEffect(() => {
+    if (isOpen && !comparator) {
+      containerRef.current?.focus();
+    }
+  }, [isOpen, comparator]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'ArrowUp') {
+    if (e.key === 'Enter' && activeIndex != null && activeIndex >= 0) {
       e.preventDefault();
-      if (isOpen) {
-        return setFocusedIndex((i = 0) => (i === 0 ? options.length - 1 : i - 1));
+      const option = options[activeIndex];
+      if (option) {
+        select(option);
       }
-      return onTriggerClick();
+      return;
     }
 
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (isOpen) {
-        if (onReachEnd && focusedIndex === options.length - 1) {
-          onReachEnd();
-          return;
-        }
-        return setFocusedIndex((i = 0) => (i === options.length - 1 ? 0 : i + 1));
-      }
-      return onTriggerClick();
-    }
-
-    if (e.key === 'Enter' && focusedIndex >= 0) {
-      e.preventDefault();
-      return select(options[focusedIndex]);
+    if (e.key === 'ArrowDown' && onReachEnd && activeIndex === options.length - 1) {
+      onReachEnd();
     }
   };
+
+  // floating-ui exposes the active option through `aria-activedescendant`, but
+  // it puts it on this (unfocused) wrapper. Lift it onto the element that
+  // actually holds focus: the listbox in select mode, the search input in
+  // combobox mode.
+  const { 'aria-activedescendant': rawActiveDescendant, ...floatingProps } = getFloatingProps(
+    popoverCtx.getFloatingProps({ onKeyDown }),
+  );
+  // SAFETY: floating-ui types its prop getters as Record<string, unknown>. The
+  // active descendant is the id string of the active option, or undefined.
+  const activeDescendant = rawActiveDescendant as string | undefined;
 
   return (
     <Popover
@@ -361,7 +423,7 @@ export const SelectOptionList = (props: SelectOptionListProps) => {
         elementDescriptor={descriptors.selectOptionsContainer}
         elementId={descriptors.selectOptionsContainer.setId(elementId)}
         ref={floating}
-        onKeyDown={onKeyDown}
+        {...floatingProps}
         direction='col'
         justify='start'
         sx={[
@@ -381,6 +443,11 @@ export const SelectOptionList = (props: SelectOptionListProps) => {
         {comparator && (
           <SelectSearchbar
             placeholder={searchPlaceholder}
+            role='combobox'
+            aria-expanded={isOpen}
+            aria-controls={effectiveListboxId}
+            aria-autocomplete='list'
+            aria-activedescendant={activeDescendant}
             {...searchInputProps}
           />
         )}
@@ -389,8 +456,10 @@ export const SelectOptionList = (props: SelectOptionListProps) => {
           id={effectiveListboxId}
           direction='col'
           role='listbox'
+          aria-multiselectable={multiple || undefined}
           aria-label={ariaLabel}
           aria-labelledby={effectiveAriaLabelledBy}
+          aria-activedescendant={comparator ? undefined : activeDescendant}
           tabIndex={comparator ? undefined : 0}
           sx={[
             theme => ({
@@ -404,24 +473,27 @@ export const SelectOptionList = (props: SelectOptionListProps) => {
           ]}
           {...rest}
         >
-          {options.map((option, index) => {
-            const isFocused = index === focusedIndex;
-            const isSelected = value === option.value;
+          <FloatingList elementsRef={elementsRef}>
+            {options.map((option, index) => {
+              const isFocused = index === activeIndex;
+              const isSelected = selectedValues.includes(option.value);
 
-            return (
-              <SelectRenderOption
-                key={option.value}
-                index={index}
-                ref={isFocused ? focusedItemRef : undefined}
-                option={option}
-                renderOption={renderOption}
-                isSelected={isSelected}
-                isFocused={isFocused}
-                handleSelect={select}
-                elementId={elementId}
-              />
-            );
-          })}
+              return (
+                <SelectRenderOption
+                  key={option.value}
+                  index={index}
+                  id={optionId(index)}
+                  option={option}
+                  renderOption={renderOption}
+                  getItemProps={getItemProps}
+                  isSelected={isSelected}
+                  isFocused={isFocused}
+                  handleSelect={select}
+                  elementId={elementId}
+                />
+              );
+            })}
+          </FloatingList>
           {noResultsMessage && options.length === 0 && <SelectNoResults>{noResultsMessage}</SelectNoResults>}
           {footer}
         </Flex>
@@ -441,12 +513,14 @@ export const SelectButton = (
     popoverCtx,
     onTriggerClick,
     buttonRenderOption,
-    selectedOption,
+    multiple,
+    selectedOptions,
     placeholder,
     elementId,
     generatedTriggerId,
     listboxId,
     setTriggerId,
+    getReferenceProps,
   } = useSelectState();
   const { reference, isOpen } = popoverCtx;
   const effectiveTriggerId = id ?? generatedTriggerId;
@@ -457,7 +531,14 @@ export const SelectButton = (
 
   let show: React.ReactNode = children;
   if (!children) {
-    show = selectedOption ? buttonRenderOption(selectedOption) : <Text as='span'>{placeholder}</Text>;
+    const [firstSelected] = selectedOptions;
+    if (!firstSelected) {
+      show = <Text as='span'>{placeholder}</Text>;
+    } else if (multiple) {
+      show = selectedOptions.map(option => option.label || option.value).join(', ');
+    } else {
+      show = buttonRenderOption(firstSelected);
+    }
   }
 
   return (
@@ -468,7 +549,7 @@ export const SelectButton = (
       id={effectiveTriggerId}
       variant='outline'
       textVariant='buttonLarge'
-      onClick={onTriggerClick}
+      {...getReferenceProps({ onClick: onTriggerClick })}
       aria-expanded={isOpen}
       aria-haspopup='listbox'
       aria-controls={ariaControls ?? (isOpen ? listboxId : undefined)}

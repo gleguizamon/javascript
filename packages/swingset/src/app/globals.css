@@ -1,9 +1,14 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
+@import './clerk-theme.css';
 @plugin "@tailwindcss/typography";
 
 @custom-variant dark (&:is(.dark *));
+
+/* Replaced at build time by @stylexjs/postcss-plugin with the compiled Mosaic CSS
+   (token :root defaults + atoms). See postcss.config.mjs. */
+@stylex;
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;

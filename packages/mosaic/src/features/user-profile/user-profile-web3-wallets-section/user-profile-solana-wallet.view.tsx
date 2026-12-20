@@ -1,0 +1,89 @@
+import { Button, SubmitButton } from '../../../components/button';
+import { Card } from '../../../components/card';
+import { Dialog } from '../../../components/dialog';
+import { Link } from '../../../components/link';
+import type { SolanaWalletDiscovery } from '../../../hooks/use-solana-wallets';
+import { useMessages } from '../../../localization';
+
+export function UserProfileSolanaWalletView({
+  discovery,
+  pendingWalletName,
+  error,
+  onConnect,
+}: {
+  discovery: SolanaWalletDiscovery;
+  pendingWalletName?: string;
+  error?: string;
+  onConnect: (walletName: string) => void;
+}) {
+  const m = useMessages('userProfile').web3Wallets;
+  const pending = pendingWalletName !== undefined;
+
+  return (
+    <Card.Root renderBranding={false}>
+      <Card.Header>
+        <Card.Title>{m.solanaDialog.title}</Card.Title>
+        <Card.Description>{m.solanaDialog.description}</Card.Description>
+      </Card.Header>
+      <Card.Banner
+        role='alert'
+        color='negative'
+      >
+        {discovery.status === 'error' ? m.solanaDialog.loadError : error}
+      </Card.Banner>
+      <Card.Content>
+        {discovery.status === 'loading' ? <p role='status'>{m.solanaDialog.loading}</p> : null}
+        {discovery.status === 'ready' && discovery.wallets.length === 0 ? (
+          <p>
+            {m.solanaDialog.noneAvailable}{' '}
+            <Link
+              href='https://solana.com/solana-wallets'
+              target='_blank'
+              rel='noreferrer'
+            >
+              {m.solanaDialog.findWallet}
+            </Link>
+          </p>
+        ) : null}
+        {discovery.status === 'ready'
+          ? discovery.wallets.map(wallet => (
+              <SubmitButton
+                key={wallet.name}
+                type='button'
+                variant='outline'
+                color='neutral'
+                fullWidth
+                isPending={pendingWalletName === wallet.name}
+                disabled={pending && pendingWalletName !== wallet.name}
+                onClick={() => onConnect(wallet.name)}
+              >
+                {wallet.icon ? (
+                  <img
+                    src={wallet.icon}
+                    alt=''
+                    aria-hidden
+                    width={20}
+                    height={20}
+                  />
+                ) : null}
+                {wallet.name}
+              </SubmitButton>
+            ))
+          : null}
+      </Card.Content>
+      <Card.Actions>
+        <Dialog.Close
+          render={
+            <Button
+              variant='outline'
+              color='neutral'
+              disabled={pending}
+            >
+              {m.solanaDialog.cancel}
+            </Button>
+          }
+        />
+      </Card.Actions>
+    </Card.Root>
+  );
+}

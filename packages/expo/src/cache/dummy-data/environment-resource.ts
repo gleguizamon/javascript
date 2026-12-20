@@ -9,6 +9,7 @@ export const DUMMY_CLERK_ENVIRONMENT_RESOURCE = {
     single_session_mode: true,
     claimed_at: null,
     reverification: true,
+    session_minter: false,
   },
   display_config: {
     object: 'display_config',
@@ -31,6 +32,7 @@ export const DUMMY_CLERK_ENVIRONMENT_RESOURCE = {
     },
     preferred_sign_in_strategy: 'password',
     logo_image_url: '',
+    logomark_image_url: '',
     favicon_image_url: '',
     home_url: '',
     sign_in_url: '',

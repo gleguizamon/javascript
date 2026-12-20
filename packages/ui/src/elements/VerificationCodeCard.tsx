@@ -32,6 +32,7 @@ export type VerificationCodeCardProps = {
   onShowAlternativeMethodsClicked?: React.MouseEventHandler;
   onIdentityPreviewEditClicked?: React.MouseEventHandler;
   onBackLinkClicked?: React.MouseEventHandler;
+  onDifferentAccountClicked?: React.MouseEventHandler;
 };
 
 export const VerificationCodeCard = (props: PropsWithChildren<VerificationCodeCardProps>) => {
@@ -99,7 +100,7 @@ export const VerificationCodeContent = (props: PropsWithChildren<VerificationCod
             localizationKey={localizationKeys('formButtonPrimary')}
             onClick={otp.onFakeContinue}
           />
-          {props.onBackLinkClicked && (
+          {props.onBackLinkClicked && props.backLinkLabel && (
             <Button
               elementDescriptor={descriptors.formButtonReset}
               block
@@ -115,6 +116,14 @@ export const VerificationCodeContent = (props: PropsWithChildren<VerificationCod
                   props.alternativeMethodsLabel ?? localizationKeys('footerActionLink__useAnotherMethod')
                 }
                 onClick={props.onShowAlternativeMethodsClicked}
+              />
+            </Card.Action>
+          )}
+          {props.onDifferentAccountClicked && (
+            <Card.Action elementId='signIn'>
+              <Card.ActionLink
+                localizationKey={localizationKeys('backButton')}
+                onClick={props.onDifferentAccountClicked}
               />
             </Card.Action>
           )}
